@@ -241,6 +241,8 @@
     - disk_encryption | bool
     - box_role in ['openclaw', 'mitm', 'gbrain']
     - not ci_test
+    # A container box has no disk of its own to encrypt (docker-provider.md, decided 2026-12-03).
+    - not controlclaw_in_container | bool
 
 # Before the browser: the live browser is what makes a swapless 4 GB box a problem, and a box
 # that has already started Chrome is a bad moment to be allocating a swap file.
@@ -250,7 +252,8 @@
 
 - name: Include swap tasks
   ansible.builtin.include_tasks: swap.yml
-  when: swap_size_mb | int > 0 and box_role == 'openclaw' and not ci_test
+  # Not in a container: swap is the host's, /proc/swaps shows the host's file and mkswap refuses.
+  when: swap_size_mb | int > 0 and box_role == 'openclaw' and not ci_test and not controlclaw_in_container | bool
 
 - name: Include browser streaming tasks
   ansible.builtin.include_tasks: browser-stream.yml

@@ -251,7 +251,28 @@ box_role: openclaw
 # box wrote /etc/docker/daemon.json, notified the restart handler and the play ended
 # `Could not find the requested service docker: host` — after the relay itself was already up, so
 # the failure looked like a relay problem and was not one.
-controlclaw_uses_docker: "{{ box_role not in ['proxy', 'exit-relay', 'gbrain'] }}"
+#
+# Not in a container (controlclaw_in_container, below): dockerd there needs a writable /proc/sys and
+# its own storage, which in practice means `--privileged` or the sysbox runtime. The console sets it
+# true for a container box it created for Docker inside. On a VM this is the line it always was.
+controlclaw_uses_docker: "{{ box_role not in ['proxy', 'exit-relay', 'gbrain'] and not controlclaw_in_container | bool }}"
+
+# A box that is a container (Docker agents on a self-hosted console; controlclaw
+# docs/plans/docker-provider.md §3.1). The console sets it in the vars file. Without it, a box made
+# from the ControlClaw box image still knows: the image's marker says IMAGE=container
+# (controlclaw scripts/box-image). Not /.dockerenv or the virtualization facts: a firewall or agent a
+# customer runs in Docker some other way (BYOC) must keep the role it was set up with on its next
+# update. The lookup runs on the controller, which for this play is the box itself (connection: local).
+#
+# In a container the role leaves out what a container cannot do or does not need: swap (the host's;
+# the container gets a memory limit), loading Chrome's AppArmor profile (the setuid sandbox check
+# stays), disk encryption, systemd-timesyncd and systemd-resolved (the clock and DNS are the host's
+# and Docker's), IP forwarding, NAT and the time server on the firewall (the agents reach it on an
+# internal Docker network, never through it), and Docker itself unless the console sets
+# controlclaw_uses_docker. The firewall's connector runs from its image's files under systemd instead
+# of in Docker (connector.yml). On a VM it is false and nothing changes.
+controlclaw_in_container: "{{ lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') | default('', true) is search('(?m)^IMAGE=container$') }}"
+
 
 # Open TCP 22 in UFW, and leave the box's own SSH alone. Mirrors the Hetzner firewall flag
 # (agent_ssh_debug in Terraform), which is the first gate; this keeps the box consistent if that

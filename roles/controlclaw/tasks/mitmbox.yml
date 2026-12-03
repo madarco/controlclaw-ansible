@@ -137,7 +137,9 @@
     sysctl_set: true
     state: present
     reload: true
-  when: not ci_test
+  # Not in a container: the agents reach this box on an internal Docker network and only ever talk
+  # to its proxy, DNS and gate, so it routes nothing. /proc/sys is read-only there anyway.
+  when: not ci_test and not controlclaw_in_container | bool
 
 - name: Masquerade private-net egress out the public interface
   ansible.builtin.shell: >-
@@ -148,7 +150,7 @@
   args:
     executable: /bin/bash
   changed_when: true
-  when: not ci_test
+  when: not ci_test and not controlclaw_in_container | bool
 
 # --- DNS: the OpenClaw boxes' egress is transparently redirected by IP (redsocks), so they must
 #     resolve names first. They point /etc/resolv.conf at this box; dnsmasq forwards upstream
@@ -163,10 +165,20 @@
 
 # The mitm box's own private IP isn't known at cloud-init build time (Hetzner assigns it after
 # create), so discover it on-box: the only address in the org private subnet.
+#
+# On a VM the subnet is Hetzner's /16, matched by its first two octets. In a container the agents'
+# network is a Docker subnet the console picks, and the firewall's other network may share its first
+# two octets (172.30.40.0/24 and 172.30.41.0/24): there the address is matched by real membership,
+# or DNS and every gate would listen on the outside network.
 - name: Discover this box's private IP (address in the org subnet)
   ansible.builtin.shell: >-
+    {% if controlclaw_in_container | bool %}
+    ip -4 -o addr show | awk '{print $4}' |
+    python3 -Ic 'import ipaddress, sys; n = ipaddress.ip_network(sys.argv[1], strict=False); print(next((str(i.ip) for i in map(ipaddress.ip_interface, sys.stdin.read().split()) if i.ip in n), ""))' {{ mitm_private_subnet | quote }}
+    {% else %}
     ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 |
     grep -E '^{{ mitm_private_subnet.split('.')[0:2] | join('.') | regex_escape }}\.' | head -1
+    {% endif %}
   args:
     executable: /bin/bash
   register: mitm_self_private_ip
@@ -211,7 +223,8 @@
 #     and has drifted ever since. A drift of a second was enough to refuse every realtime phone
 #     stream. chrony replaces systemd-timesyncd here: it keeps this box's own clock from the
 #     internet as before, and also answers NTP on the private network, the way dnsmasq answers DNS.
-#     Agents point timesyncd at this box (openclaw-egress.yml). ---
+#     Agents point timesyncd at this box (openclaw-egress.yml). Not in a container: there the
+#     agents' clock is the host's, as this box's is, and nothing points at this server. ---
 - name: Install chrony (time server for the private network)
   ansible.builtin.apt:
     name: chrony
@@ -219,7 +232,7 @@
     update_cache: true
     cache_valid_time: 3600
     lock_timeout: 300
-  when: not ci_test
+  when: not ci_test and not controlclaw_in_container | bool
 
 - name: Serve time to the private network only
   ansible.builtin.copy:
@@ -229,7 +242,7 @@
       # ControlClaw: answer NTP from the org private subnet. UFW allows 123/udp from there only.
       allow {{ mitm_private_subnet }}
   notify: restart chrony
-  when: not ci_test
+  when: not ci_test and not controlclaw_in_container | bool
 
 - name: Allow NTP from the private network only
   community.general.ufw:
@@ -238,14 +251,14 @@
     proto: udp
     src: "{{ mitm_private_subnet }}"
     comment: 'ControlClaw NTP (private net)'
-  when: not ci_test
+  when: not ci_test and not controlclaw_in_container | bool
 
 - name: Enable and start chrony
   ansible.builtin.systemd:
     name: chrony
     state: started
     enabled: true
-  when: not ci_test
+  when: not ci_test and not controlclaw_in_container | bool
 
 # --- sudoers: the console's Firewall page start/stop/restart ---
 # The mitm-agent runs as the controlclaw user and shells out to `sudo systemctl <action>

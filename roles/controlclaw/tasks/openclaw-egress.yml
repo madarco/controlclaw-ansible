@@ -137,7 +137,8 @@
     path: /etc/systemd/timesyncd.conf.d
     state: directory
     mode: '0755'
-  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0
+  # Not in a container: its clock is the host's, and a container image has no timesyncd.
+  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0 and not controlclaw_in_container | bool
 
 - name: Point timesyncd at the firewall
   ansible.builtin.copy:
@@ -148,7 +149,7 @@
       [Time]
       NTP={{ mitm_box_private_ip }}
   notify: restart timesyncd
-  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0
+  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0 and not controlclaw_in_container | bool
 
 # --- Transparent egress via redsocks (app-agnostic; replaces HTTP_PROXY env) ---
 # All HTTP(S) is captured at the kernel level by an nftables REDIRECT → local redsocks, which opens
@@ -357,7 +358,7 @@
     path: /etc/systemd/resolved.conf.d
     state: directory
     mode: '0755'
-  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0
+  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0 and not controlclaw_in_container | bool
 
 - name: Stage the DNS drop-in (resolver → mitm box)
   ansible.builtin.copy:
@@ -368,7 +369,22 @@
       DNS={{ mitm_box_private_ip }}
       Domains=~.
       FallbackDNS=
-  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0
+  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0 and not controlclaw_in_container | bool
+
+# In a container there is no systemd-resolved: /etc/resolv.conf is Docker's, pointing at its own
+# resolver, which on the agents' internal network answers nothing outside it. Staged the same way,
+# and cc-enable-egress writes it over /etc/resolv.conf (in place: Docker bind-mounts that file, so
+# it cannot be replaced, only rewritten). Docker writes its own again on every container start, which
+# cc-egress-restore then rewrites, as it puts back the redirect.
+- name: Stage the DNS file (resolver → mitm box, container)
+  ansible.builtin.copy:
+    dest: /etc/controlclaw/egress/resolv.conf
+    mode: '0644'
+    content: |
+      # Managed by Ansible (openclaw-egress.yml). The org firewall answers DNS on the private network.
+      nameserver {{ mitm_box_private_ip }}
+      options ndots:0
+  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0 and controlclaw_in_container | bool
 
 # Narrowly-scoped activator: applies the staged redirect + flips DNS. Run by the vm-agent
 # (`sudo cc-enable-egress`) after it has installed the CA and probed the mitm proxy. Idempotent.
@@ -383,7 +399,15 @@
       set -e
       systemctl enable --now controlclaw-redsocks
       nft -f /etc/controlclaw/egress/redirect.nft
+      {% if controlclaw_in_container | bool %}
+      cat /etc/controlclaw/egress/resolv.conf > /etc/resolv.conf
+      # The agents' Docker network is internal and has no gateway: without a default route the
+      # kernel refuses a connection before the redirect can take it. Through the firewall, which
+      # routes nothing: what the redirect does not take goes nowhere.
+      ip route replace default via {{ mitm_box_private_ip }}
+      {% else %}
       systemctl restart systemd-resolved
+      {% endif %}
       # The marker cc-egress-restore reads on the next boot. Written last, so a run that failed
       # half way through leaves nothing claiming this box is locked down; written at all, because
       # nftables rules do not survive a reboot and nothing else knows this box has any.
