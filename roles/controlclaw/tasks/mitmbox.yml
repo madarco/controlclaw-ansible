@@ -152,6 +152,63 @@
   changed_when: true
   when: not ci_test and not controlclaw_in_container | bool
 
+# --- A container firewall routes nothing, by its own rule. Docker usually gives a container
+#     ip_forward=1 from the host, and the agents' default route points at this box (cc-enable-egress
+#     in a container), so without a rule here only UFW's `routed: deny` would stand between them and
+#     the outside network. This drop is in the forward hook, ahead of anything else, and does not rest
+#     on UFW: a boot unit loads it before the network, on every start. ---
+- name: Container firewall | the forward drop for the agents' network
+  ansible.builtin.copy:
+    dest: /etc/controlclaw/noforward.nft
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible (mitmbox.yml). Loaded by cc-noforward.service.
+      table inet controlclaw_noforward
+      delete table inet controlclaw_noforward
+      table inet controlclaw_noforward {
+        chain forward {
+          type filter hook forward priority -10; policy accept;
+          ip saddr {{ mitm_private_subnet }} drop
+          ip daddr {{ mitm_private_subnet }} drop
+        }
+      }
+  register: noforward_rules
+  when: not ci_test and controlclaw_in_container | bool
+
+- name: Container firewall | the unit that loads it at every start
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cc-noforward.service
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Unit]
+      Description=ControlClaw: the firewall forwards nothing for the agents' network
+      DefaultDependencies=no
+      After=local-fs.target
+      Before=network-pre.target
+      Wants=network-pre.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/nft -f /etc/controlclaw/noforward.nft
+
+      [Install]
+      WantedBy=multi-user.target
+  register: noforward_unit
+  when: not ci_test and controlclaw_in_container | bool
+
+- name: Container firewall | load it now
+  ansible.builtin.systemd:
+    name: cc-noforward
+    enabled: true
+    state: "{{ 'restarted' if (noforward_rules is changed or noforward_unit is changed) else 'started' }}"
+    daemon_reload: true
+  when: not ci_test and controlclaw_in_container | bool
+
 # --- DNS: the OpenClaw boxes' egress is transparently redirected by IP (redsocks), so they must
 #     resolve names first. They point /etc/resolv.conf at this box; dnsmasq forwards upstream
 #     (its own queries leave via the masquerade above). The Hetzner firewall already permits UDP to
