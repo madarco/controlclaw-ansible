@@ -273,6 +273,11 @@ controlclaw_uses_docker: "{{ box_role not in ['proxy', 'exit-relay', 'gbrain'] a
 # of in Docker (connector.yml). On a VM it is false and nothing changes.
 controlclaw_in_container: "{{ lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') | default('', true) is search('(?m)^IMAGE=container$') }}"
 
+# Tailscale in a container: without /dev/net/tun tailscaled cannot make tailscale0, so its unit
+# runs with --tun=userspace-networking (Tailscale SSH and Serve work; other programs reach the
+# tailnet through its proxy). True when the console gave the container the tun device and
+# NET_ADMIN. Ignored on a VM.
+tailscale_tun_device: false
 
 # Open TCP 22 in UFW, and leave the box's own SSH alone. Mirrors the Hetzner firewall flag
 # (agent_ssh_debug in Terraform), which is the first gate; this keeps the box consistent if that

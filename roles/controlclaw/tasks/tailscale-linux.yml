@@ -21,6 +21,48 @@
 # `*.tailscale.com` only once the org firewall has recorded a join for this box (mitm-proxy/addon.py,
 # TAILSCALE_HOSTS).
 
+# In a container without /dev/net/tun, tailscaled cannot make tailscale0 and exits. Userspace
+# networking needs no device and no privilege: Tailscale SSH and Serve work, and other programs
+# reach the tailnet through tailscaled's proxy rather than as a network
+# (controlclaw docs/plans/docker-provider.md §2.3). A drop-in rather than /etc/default/tailscaled,
+# which is the package's and the owner's. Removed when the box has the device. Before the package,
+# whose install starts tailscaled.
+- name: Tailscale | The tailscaled drop-in folder (container)
+  ansible.builtin.file:
+    path: /etc/systemd/system/tailscaled.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: controlclaw_in_container | bool and not tailscale_tun_device | bool
+
+- name: Tailscale | Userspace networking in a container without the tun device
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/tailscaled.service.d/controlclaw-userspace.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (tailscale-linux.yml): a container with no /dev/net/tun.
+      [Service]
+      ExecStart=
+      ExecStart=/usr/sbin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=${PORT} $FLAGS --tun=userspace-networking
+  register: tailscale_userspace
+  when: controlclaw_in_container | bool and not tailscale_tun_device | bool
+
+- name: Tailscale | No userspace drop-in when the container has the tun device
+  ansible.builtin.file:
+    path: /etc/systemd/system/tailscaled.service.d/controlclaw-userspace.conf
+    state: absent
+  register: tailscale_userspace_gone
+  when: controlclaw_in_container | bool and tailscale_tun_device | bool
+
+- name: Tailscale | Reload systemd for the drop-in, and restart a running tailscaled
+  # Restart only a running tailscaled: on a first run the package is not installed yet.
+  ansible.builtin.shell: systemctl daemon-reload && if systemctl is-active --quiet tailscaled; then systemctl restart tailscaled; fi
+  changed_when: true
+  when: tailscale_userspace is changed or tailscale_userspace_gone is changed
+
 # The keyring, the repository and the package are skipped on a first boot from an image built from
 # this commit; tasks/fast-path.yml has checked for both `tailscale` and the cc-tailscale helper.
 # The helper and its sudoers line are rewritten on every boot regardless — they are what the
