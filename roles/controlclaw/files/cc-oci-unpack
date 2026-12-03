@@ -1,0 +1,153 @@
+#!/usr/bin/python3 -I
+# cc-oci-unpack <registry/name> <sha256:digest> <dest>
+#
+# Unpack one pinned container image as a root folder, without Docker: what a firewall in a container
+# runs OpenConnector from (tasks/connector.yml, controlclaw docs/ops/box-image.md). The image is named
+# by its digest, and every byte is checked against it: the index or manifest by its digest, then the
+# config and each layer by the digests that manifest names. Nothing unchecked is written.
+#
+# <dest>/rootfs is the image's file tree (the layers in order, whiteouts applied), <dest>/image.json
+# its config (Env, WorkingDir, Entrypoint, Cmd) and <dest>/digest the digest it came from. A run whose
+# <dest>/digest already names the digest does nothing. The new tree is made beside the old one and
+# swapped in, so a run cut short leaves the old one.
+#
+# Anonymous pulls only (a public image). Through the box's normal egress: on a firewall that is direct.
+import hashlib, json, os, platform, shutil, sys, tarfile, tempfile, urllib.request
+
+ACCEPT = ", ".join([
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+])
+INDEXES = ("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json")
+ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+
+
+def fail(msg):
+    print(f"cc-oci-unpack: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def get(url, token, accept=None, out=None):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", **({"Accept": accept} if accept else {})})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        if out is None:
+            return r.read()
+        h = hashlib.sha256()
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                return "sha256:" + h.hexdigest()
+            h.update(chunk)
+            out.write(chunk)
+
+
+def checked(data, digest, what):
+    got = "sha256:" + hashlib.sha256(data).hexdigest()
+    if got != digest:
+        fail(f"{what} is {got}, not {digest}")
+    return data
+
+
+def apply_layer(path, root):
+    with tarfile.open(path, "r:*") as t:
+        members = []
+        for m in t:
+            name = os.path.normpath(m.name.lstrip("/"))
+            base, leaf = os.path.split(name)
+            if leaf == ".wh..wh..opq":
+                d = os.path.join(root, base)
+                if os.path.isdir(d) and not os.path.islink(d):
+                    for e in os.listdir(d):
+                        p = os.path.join(d, e)
+                        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+                continue
+            if leaf.startswith(".wh."):
+                p = os.path.join(root, base, leaf[4:])
+                if os.path.isdir(p) and not os.path.islink(p):
+                    shutil.rmtree(p)
+                elif os.path.lexists(p):
+                    os.unlink(p)
+                continue
+            # A later layer may replace a folder with a file or a file with a folder.
+            p = os.path.join(root, name)
+            if os.path.lexists(p) and not (m.isdir() and os.path.isdir(p) and not os.path.islink(p)):
+                shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+            members.append(m)
+        # The "tar" filter: no member outside the root, no device files, no setuid bits.
+        t.extractall(root, members=members, filter="tar", numeric_owner=True)
+
+
+def main():
+    if len(sys.argv) != 4:
+        fail("usage: cc-oci-unpack <registry/name> <sha256:digest> <dest>")
+    ref, digest, dest = sys.argv[1:4]
+    if not digest.startswith("sha256:") or len(digest) != 71:
+        fail(f"{digest} is not a sha256 digest")
+    registry, _, name = ref.partition("/")
+    # What a run that was cut short left (a killed run never reached its own cleanup).
+    if os.path.isdir(dest):
+        for e in os.listdir(dest):
+            if e.startswith(".new-") or e == ".old":
+                shutil.rmtree(os.path.join(dest, e), ignore_errors=True)
+    try:
+        if open(os.path.join(dest, "digest")).read().strip() == digest and os.path.isdir(os.path.join(dest, "rootfs")):
+            print("unchanged")
+            return
+    except OSError:
+        pass
+    token = json.load(urllib.request.urlopen(f"https://{registry}/token?scope=repository:{name}:pull&service={registry}", timeout=60))["token"]
+    base = f"https://{registry}/v2/{name}"
+    top = json.loads(checked(get(f"{base}/manifests/{digest}", token, ACCEPT), digest, "the index"))
+    manifest_digest = digest
+    if top.get("mediaType") in INDEXES or "manifests" in top:
+        pick = [m for m in top["manifests"] if m.get("platform", {}).get("os") == "linux" and m["platform"].get("architecture") == ARCH]
+        if not pick:
+            fail(f"no linux/{ARCH} image in {digest}")
+        manifest_digest = pick[0]["digest"]
+        top = json.loads(checked(get(f"{base}/manifests/{manifest_digest}", token, ACCEPT), manifest_digest, "the manifest"))
+    config = json.loads(checked(get(f"{base}/blobs/{top['config']['digest']}", token), top["config"]["digest"], "the config"))
+    os.makedirs(dest, mode=0o700, exist_ok=True)
+    work = tempfile.mkdtemp(prefix=".new-", dir=dest)
+    try:
+        unpack(base, token, top, config, work, dest, digest)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"unpacked {manifest_digest}")
+
+
+def unpack(base, token, top, config, work, dest, digest):
+    root = os.path.join(work, "rootfs")
+    os.mkdir(root, 0o755)
+    for layer in top["layers"]:
+        if not layer["mediaType"].endswith(("tar.gzip", "tar+gzip", ".tar")):
+            fail(f"a layer of type {layer['mediaType']} is not supported")
+        with tempfile.NamedTemporaryFile(dir=work) as f:
+            got = get(f"{base}/blobs/{layer['digest']}", token, out=f)
+            if got != layer["digest"]:
+                fail(f"a layer is {got}, not {layer['digest']}")
+            f.flush()
+            apply_layer(f.name, root)
+    cfg = config.get("config", {})
+    with open(os.path.join(work, "image.json"), "w") as f:
+        json.dump({k: cfg.get(k) for k in ("Env", "WorkingDir", "Entrypoint", "Cmd", "User")}, f, indent=1)
+    with open(os.path.join(work, "digest"), "w") as f:
+        f.write(digest + "\n")
+    # Swap: the old tree goes only once the new one is whole.
+    old = os.path.join(dest, ".old")
+    shutil.rmtree(old, ignore_errors=True)
+    os.mkdir(old)
+    for entry in ("rootfs", "image.json", "digest"):
+        if os.path.lexists(os.path.join(dest, entry)):
+            os.rename(os.path.join(dest, entry), os.path.join(old, entry))
+    for entry in ("rootfs", "image.json", "digest"):
+        os.rename(os.path.join(work, entry), os.path.join(dest, entry))
+    shutil.rmtree(old, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, tarfile.TarError) as e:
+        fail(f"{type(e).__name__}: {e}")

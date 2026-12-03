@@ -41,6 +41,9 @@
     group: root
     mode: "0600"
 
+# On a VM the runtime is a Docker container. In a container box it is the same pinned image's files,
+# run by systemd from their own root folder (below), so a firewall container needs no Docker and no
+# --privileged, as the standalone firewall image runs it.
 - name: Pull the pinned connector image
   ansible.builtin.command:
     cmd: docker pull {{ connector_image }}@{{ connector_image_digest }}
@@ -49,6 +52,7 @@
   retries: 3
   delay: 10
   until: connector_pull.rc == 0
+  when: not controlclaw_in_container | bool
 
 # `--network host` so the runtime's `HOST=127.0.0.1` is the box's own loopback (what the
 # mitm-agent dials) and its provider calls leave through the box's normal egress. The image runs
@@ -90,6 +94,96 @@
       [Install]
       WantedBy=multi-user.target
   notify: restart controlclaw-connector
+  when: not controlclaw_in_container | bool
+
+# In a container: the pinned image unpacked as a root folder (cc-oci-unpack checks every byte against
+# the digest), and a unit that runs its entrypoint there. Host networking as with `--network host`:
+# HOST=127.0.0.1 is the box's loopback, which the mitm-agent dials, and provider calls leave through
+# the box's egress. The data folder is the same /opt/controlclaw/connector, root's and 0700. The
+# memory cap is the unit's own, since the runtime is in its cgroup now.
+- name: Install cc-oci-unpack (container)
+  ansible.builtin.copy:
+    src: cc-oci-unpack
+    dest: /usr/local/lib/controlclaw/cc-oci-unpack
+    owner: root
+    group: root
+    mode: "0755"
+  when: controlclaw_in_container | bool
+
+- name: Unpack the pinned connector image (container)
+  ansible.builtin.command:
+    argv:
+      - /usr/local/lib/controlclaw/cc-oci-unpack
+      - "{{ connector_image }}"
+      - "{{ connector_image_digest }}"
+      - /opt/controlclaw/connector-image
+  register: connector_unpack
+  changed_when: connector_unpack.stdout.startswith('unpacked')
+  retries: 3
+  delay: 10
+  until: connector_unpack.rc == 0
+  notify: restart controlclaw-connector
+  when: controlclaw_in_container | bool
+
+# The unit below spells out what `docker run` took from the image's config. A new digest whose
+# entrypoint, folder or environment differ must stop here, not restart-loop on container firewalls
+# while VM firewalls run fine.
+- name: Read the connector image's config (container)
+  ansible.builtin.slurp:
+    src: /opt/controlclaw/connector-image/image.json
+  register: connector_image_config
+  when: controlclaw_in_container | bool
+
+- name: The connector image runs as the unit expects (container)
+  ansible.builtin.assert:
+    that:
+      - (connector_image_config.content | b64decode | from_json).Entrypoint == ['/usr/local/bin/open-connector']
+      - (connector_image_config.content | b64decode | from_json).Cmd == ['serve']
+      - (connector_image_config.content | b64decode | from_json).WorkingDir == '/app'
+      - (connector_image_config.content | b64decode | from_json).User | default('', true) in ['', 'root', '0']
+      - (connector_image_config.content | b64decode | from_json).Env | reject('match', '^(PATH|NODE_ENV|NODE_VERSION|YARN_VERSION|PORT|HOST|OOMOL_CONNECT_DATA_DIR)=') | list == []
+      - "'NODE_ENV=production' in (connector_image_config.content | b64decode | from_json).Env"
+    fail_msg: >-
+      {{ connector_image }}@{{ connector_image_digest }} has another entrypoint, folder, user or
+      environment than controlclaw-connector.service runs it with (/opt/controlclaw/connector-image/image.json).
+      Update the unit in connector.yml with the digest.
+  when: controlclaw_in_container | bool
+
+- name: Create controlclaw-connector service (container, no Docker)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/controlclaw-connector.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=ControlClaw app connector runtime (OpenConnector, loopback only, from its image's files)
+      After=network-online.target
+
+      [Service]
+      Type=simple
+      EnvironmentFile=/etc/controlclaw/connector.env
+      Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin NODE_ENV=production
+      Environment=HOST=127.0.0.1 PORT={{ connector_port }} OOMOL_CONNECT_DATA_DIR=/app/data
+      Environment=OOMOL_CONNECT_CATALOG_LAZY_SCHEMAS=true OOMOL_CONNECT_ORIGIN={{ controlclaw_url }}
+      RootDirectory=/opt/controlclaw/connector-image/rootfs
+      BindPaths=/opt/controlclaw/connector:/app/data
+      BindReadOnlyPaths=/etc/resolv.conf /etc/hosts
+      WorkingDirectory=/app
+      ExecStart=/usr/local/bin/open-connector serve
+      PrivateTmp=yes
+      PrivateDevices=yes
+      NoNewPrivileges=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectControlGroups=yes
+      MemoryMax={{ connector_memory_max | upper }}
+      OOMScoreAdjust=500
+      Restart=always
+      RestartSec=10
+
+      [Install]
+      WantedBy=multi-user.target
+  notify: restart controlclaw-connector
+  when: controlclaw_in_container | bool
 
 # The gate: only the execution routes, only from the private network (UFW below). 3910 is
 # loopback and needs no rule.
