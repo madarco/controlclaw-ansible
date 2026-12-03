@@ -500,8 +500,10 @@ luks_binds: >-
 # journal; cc-notes then refuses to write, because the folder is not the mount. Every other entry
 # is required, and cc-secure does not take the marker on them. The role still makes the mount
 # point a real folder before the container is mounted (tasks/main.yml, before disk-encryption.yml).
-# False in a CI run, which has no container even with disk_encryption on.
-shared_notes_in_container: "{{ (disk_encryption | bool) and box_role == 'openclaw' and not (ci_test | default(false) | bool) }}"
+# False in a CI run, which has no container even with disk_encryption on, and on a box that is itself
+# a container (controlclaw_in_container), where disk-encryption.yml is skipped whatever
+# disk_encryption says.
+shared_notes_in_container: "{{ (disk_encryption | bool) and box_role == 'openclaw' and not (ci_test | default(false) | bool) and not (controlclaw_in_container | bool) }}"
 # ControlClaw's instructions to the agent (tasks/openclaw.yml, T-oc114) the same way: the `instructions`
 # bind, optional, and cc-instructions refuses to write while the folder is not that mount.
 instructions_in_container: "{{ shared_notes_in_container }}"
