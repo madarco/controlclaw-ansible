@@ -9,13 +9,28 @@
 # runtime. Its keys are generated on the box behind an existence guard, like the box key and the
 # CA: a re-provision must never regenerate them, or every stored credential is lost.
 
+# In a container the runtime runs as an account of its own (below), as the standalone firewall image
+# runs it: the box's other processes are all root's, and ProtectProc=invisible hides only another
+# account's. Its data folder is that account's. On a VM it is root's, for the Docker container.
+- name: Create the connector's account (container)
+  ansible.builtin.user:
+    name: cc-connector
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    home: /nonexistent
+  when: controlclaw_in_container | bool
+
 - name: Create the connector data directory
   ansible.builtin.file:
     path: /opt/controlclaw/connector
     state: directory
-    owner: root
-    group: root
-    mode: "0700"
+    owner: "{{ 'cc-connector' if controlclaw_in_container | bool else 'root' }}"
+    group: "{{ 'cc-connector' if controlclaw_in_container | bool else 'root' }}"
+    # In a container, also what the runtime wrote while it ran as root (a box from before its account);
+    # files keep no executable bit.
+    mode: "{{ 'u=rwX,go=' if controlclaw_in_container | bool else '0700' }}"
+    recurse: "{{ controlclaw_in_container | bool }}"
 
 # Three secrets, none of which ever leaves the box. The runtime token exists only so that
 # `/v1` and `/mcp` require *some* bearer: without any runtime authentication configured the
@@ -110,6 +125,10 @@
     mode: "0755"
   when: controlclaw_in_container | bool
 
+# --expect: the unit below spells out what `docker run` took from the image's config. A new digest
+# whose entrypoint, folder, user or environment differ is refused before any layer is fetched, with
+# the running tree still current, rather than restart-looping on container firewalls while VM
+# firewalls run fine.
 - name: Unpack the pinned connector image (container)
   ansible.builtin.command:
     argv:
@@ -117,6 +136,12 @@
       - "{{ connector_image }}"
       - "{{ connector_image_digest }}"
       - /opt/controlclaw/connector-image
+      - --expect
+      - >-
+        {"Entrypoint": ["/usr/local/bin/open-connector"], "Cmd": ["serve"], "WorkingDir": "/app",
+        "User": ["", "root", "0"],
+        "EnvNames": ["PATH", "NODE_ENV", "NODE_VERSION", "YARN_VERSION", "PORT", "HOST", "OOMOL_CONNECT_DATA_DIR"],
+        "EnvRequired": ["NODE_ENV=production"]}
   register: connector_unpack
   changed_when: connector_unpack.stdout.startswith('unpacked')
   retries: 3
@@ -125,30 +150,37 @@
   notify: restart controlclaw-connector
   when: controlclaw_in_container | bool
 
-# The unit below spells out what `docker run` took from the image's config. A new digest whose
-# entrypoint, folder or environment differ must stop here, not restart-loop on container firewalls
-# while VM firewalls run fine.
-- name: Read the connector image's config (container)
-  ansible.builtin.slurp:
-    src: /opt/controlclaw/connector-image/image.json
-  register: connector_image_config
+# systemd does not take a RootDirectory= through a link: the unit names the tree `current` points at.
+# A new digest is a new tree and so a new unit, which restarts the runtime into it.
+- name: The connector's current tree (container)
+  ansible.builtin.stat:
+    path: /opt/controlclaw/connector-image/current
+  register: connector_tree
   when: controlclaw_in_container | bool
 
-- name: The connector image runs as the unit expects (container)
-  ansible.builtin.assert:
-    that:
-      - (connector_image_config.content | b64decode | from_json).Entrypoint == ['/usr/local/bin/open-connector']
-      - (connector_image_config.content | b64decode | from_json).Cmd == ['serve']
-      - (connector_image_config.content | b64decode | from_json).WorkingDir == '/app'
-      - (connector_image_config.content | b64decode | from_json).User | default('', true) in ['', 'root', '0']
-      - (connector_image_config.content | b64decode | from_json).Env | reject('match', '^(PATH|NODE_ENV|NODE_VERSION|YARN_VERSION|PORT|HOST|OOMOL_CONNECT_DATA_DIR)=') | list == []
-      - "'NODE_ENV=production' in (connector_image_config.content | b64decode | from_json).Env"
-    fail_msg: >-
-      {{ connector_image }}@{{ connector_image_digest }} has another entrypoint, folder, user or
-      environment than controlclaw-connector.service runs it with (/opt/controlclaw/connector-image/image.json).
-      Update the unit in connector.yml with the digest.
+# Before each start of the runtime, the restarts after a crash too, its tree is checked against the
+# record made when it was unpacked: a tree changed since is refused, and the role's next run unpacks it
+# again. A unit of its own, unsandboxed, that the runtime requires: an ExecStartPre= would run inside
+# the runtime's RootDirectory=, which a `+` does not lift.
+- name: Create controlclaw-connector-verify service (container)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/controlclaw-connector-verify.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=ControlClaw: the connector's tree is as unpacked
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/lib/controlclaw/cc-oci-unpack --verify {{ connector_tree.stat.lnk_source }}
+  notify: restart controlclaw-connector
   when: controlclaw_in_container | bool
 
+# Confined at least as much as the Docker container it replaces (default capabilities, seccomp, its own
+# mount and PID view): its own account, no capabilities at all, the tree read-only with the data folder the one writable
+# path, a seccomp filter, no other processes in /proc, no new namespaces. Each setting was started
+# under the container profile (controlclaw docs/ops/box-image.md). The admin token in connector.env
+# is the mitm-agent's; the runtime gets only its own three variables, as with Docker.
 - name: Create controlclaw-connector service (container, no Docker)
   ansible.builtin.copy:
     dest: /etc/systemd/system/controlclaw-connector.service
@@ -156,25 +188,47 @@
     content: |
       [Unit]
       Description=ControlClaw app connector runtime (OpenConnector, loopback only, from its image's files)
-      After=network-online.target
+      After=network-online.target controlclaw-connector-verify.service
+      Requires=controlclaw-connector-verify.service
 
       [Service]
       Type=simple
       EnvironmentFile=/etc/controlclaw/connector.env
+      UnsetEnvironment=CONNECTOR_ADMIN_TOKEN
+      User=cc-connector
+      Group=cc-connector
       Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin NODE_ENV=production
       Environment=HOST=127.0.0.1 PORT={{ connector_port }} OOMOL_CONNECT_DATA_DIR=/app/data
       Environment=OOMOL_CONNECT_CATALOG_LAZY_SCHEMAS=true OOMOL_CONNECT_ORIGIN={{ controlclaw_url }}
-      RootDirectory=/opt/controlclaw/connector-image/rootfs
+      RootDirectory={{ connector_tree.stat.lnk_source }}/rootfs
       BindPaths=/opt/controlclaw/connector:/app/data
       BindReadOnlyPaths=/etc/resolv.conf /etc/hosts
       WorkingDirectory=/app
       ExecStart=/usr/local/bin/open-connector serve
+      CapabilityBoundingSet=
+      AmbientCapabilities=
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ReadWritePaths=/app/data
       PrivateTmp=yes
       PrivateDevices=yes
-      NoNewPrivileges=yes
       ProtectKernelTunables=yes
       ProtectKernelModules=yes
+      ProtectKernelLogs=yes
       ProtectControlGroups=yes
+      ProtectClock=yes
+      ProtectHostname=yes
+      ProtectProc=invisible
+      ProcSubset=pid
+      RestrictNamespaces=yes
+      RestrictSUIDSGID=yes
+      RestrictRealtime=yes
+      LockPersonality=yes
+      RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+      SystemCallArchitectures=native
+      SystemCallFilter=@system-service
+      SystemCallErrorNumber=EPERM
+      UMask=0077
       MemoryMax={{ connector_memory_max | upper }}
       OOMScoreAdjust=500
       Restart=always

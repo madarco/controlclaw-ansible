@@ -1,18 +1,31 @@
 #!/usr/bin/python3 -I
-# cc-oci-unpack <registry/name> <sha256:digest> <dest>
+# cc-oci-unpack: one pinned container image as a root folder, without Docker. What a firewall in a
+# container runs OpenConnector from (tasks/connector.yml, controlclaw docs/ops/box-image.md).
 #
-# Unpack one pinned container image as a root folder, without Docker: what a firewall in a container
-# runs OpenConnector from (tasks/connector.yml, controlclaw docs/ops/box-image.md). The image is named
-# by its digest, and every byte is checked against it: the index or manifest by its digest, then the
-# config and each layer by the digests that manifest names. Nothing unchecked is written.
+#   cc-oci-unpack <registry/name> <sha256:digest> <dest> [--expect JSON]
+#       fetch and unpack; print "unchanged" or "unpacked <manifest digest>"
+#   cc-oci-unpack --verify <tree>
+#       exit 0 only when the tree's files (<tree>/rootfs) are exactly what was unpacked, or <dest> for
+#       its current tree (the unit's ExecStartPre: a tree changed since is refused, and the role's next
+#       run unpacks it again)
 #
-# <dest>/rootfs is the image's file tree (the layers in order, whiteouts applied), <dest>/image.json
-# its config (Env, WorkingDir, Entrypoint, Cmd) and <dest>/digest the digest it came from. A run whose
-# <dest>/digest already names the digest does nothing. The new tree is made beside the old one and
-# swapped in, so a run cut short leaves the old one.
+# Every byte is checked against the digest: the index or manifest by its digest, then the config and
+# each layer by the digests that manifest names. --expect is checked against the image's config
+# BEFORE any layer is fetched or anything swapped: {"Entrypoint": [...], "Cmd": [...], "WorkingDir":
+# "...", "User": [allowed...], "EnvNames": [allowed names], "EnvRequired": ["NAME=value", ...]}. An
+# image the unit would not run as it expects is refused while the running tree is still there.
 #
-# Anonymous pulls only (a public image). Through the box's normal egress: on a firewall that is direct.
-import hashlib, json, os, platform, shutil, sys, tarfile, tempfile, urllib.request
+# Layers are applied member by member, inside the root only: no absolute or `..` names, no member or
+# whiteout through a link that leaves the root, hard links only to files inside it, no device files.
+# Setuid and setgid bits are dropped; the sticky bit and modes like /tmp's 1777 are kept.
+#
+# The layout under <dest>: trees/<12 hex of the digest>/{rootfs,image.json,digest,tree.json} and
+# `current`, a link to one of them, swapped in one rename. The tree it replaced is kept until the next
+# unpack, so a process still running from it keeps its files; older ones are removed. systemd does not
+# take a RootDirectory= through a link, so the unit names the tree itself (the role reads `current`).
+#
+# Anonymous pulls only (a public image), through the box's normal egress.
+import hashlib, json, os, platform, re, shutil, stat, sys, tarfile, tempfile, urllib.error, urllib.request
 
 ACCEPT = ", ".join([
     "application/vnd.oci.image.index.v1+json",
@@ -24,14 +37,36 @@ INDEXES = ("application/vnd.oci.image.index.v1+json", "application/vnd.docker.di
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
 
 
+class Refused(Exception):
+    pass
+
+
 def fail(msg):
     print(f"cc-oci-unpack: {msg}", file=sys.stderr)
     sys.exit(1)
 
 
+# --- the registry -------------------------------------------------------------------------------
+
+def token_for(registry, name):
+    """An anonymous pull token, from the realm the registry names in its challenge."""
+    try:
+        urllib.request.urlopen(f"https://{registry}/v2/", timeout=60)
+        return None
+    except urllib.error.HTTPError as e:
+        if e.code != 401:
+            raise
+        challenge = e.headers.get("WWW-Authenticate", "")
+    m = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+    if not challenge.lower().startswith("bearer") or not m.get("realm"):
+        raise Refused(f"{registry} asks for a login this script does not do: {challenge!r}")
+    url = f"{m['realm']}?service={m.get('service', registry)}&scope=repository:{name}:pull"
+    return json.load(urllib.request.urlopen(url, timeout=60))["token"]
+
+
 def get(url, token, accept=None, out=None):
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", **({"Accept": accept} if accept else {})})
-    with urllib.request.urlopen(req, timeout=120) as r:
+    headers = {**({"Authorization": f"Bearer {token}"} if token else {}), **({"Accept": accept} if accept else {})}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as r:
         if out is None:
             return r.read()
         h = hashlib.sha256()
@@ -46,108 +81,271 @@ def get(url, token, accept=None, out=None):
 def checked(data, digest, what):
     got = "sha256:" + hashlib.sha256(data).hexdigest()
     if got != digest:
-        fail(f"{what} is {got}, not {digest}")
+        raise Refused(f"{what} is {got}, not {digest}")
     return data
+
+
+# --- what the unit expects of the image ---------------------------------------------------------
+
+def image_config(cfg):
+    return {k: cfg.get(k) for k in ("Env", "WorkingDir", "Entrypoint", "Cmd", "User")}
+
+
+def check_expect(conf, expect):
+    if not expect:
+        return
+    problems = []
+    for key in ("Entrypoint", "Cmd", "WorkingDir"):
+        if key in expect and conf.get(key) != expect[key]:
+            problems.append(f"{key} is {conf.get(key)!r}, not {expect[key]!r}")
+    if "User" in expect and (conf.get("User") or "") not in expect["User"]:
+        problems.append(f"User is {conf.get('User')!r}")
+    env = conf.get("Env") or []
+    if "EnvNames" in expect:
+        extra = [e for e in env if e.split("=", 1)[0] not in expect["EnvNames"]]
+        if extra:
+            problems.append(f"Env has {extra!r}")
+    for e in expect.get("EnvRequired", []):
+        if e not in env:
+            problems.append(f"Env lacks {e!r}")
+    if problems:
+        raise Refused("the image is not what the unit runs: " + "; ".join(problems))
+
+
+# --- layers, inside the root only ---------------------------------------------------------------
+
+def member_name(name):
+    """The member's path relative to the root, or Refused: no absolute names, no `..`."""
+    n = name.replace("\\", "/")
+    if n.startswith("/"):
+        raise Refused(f"absolute member name {name!r}")
+    parts = [p for p in n.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise Refused(f"member name {name!r} leaves the root")
+    return "/".join(parts)
+
+
+def inside(root, path):
+    """`path`'s parent, resolved through any links, is under the root. The path itself is not
+    followed: it is what gets replaced or removed."""
+    real_root = os.path.realpath(root)
+    parent = os.path.realpath(os.path.dirname(path))
+    if parent != real_root and not parent.startswith(real_root + os.sep):
+        raise Refused(f"{os.path.relpath(path, root)!r} would be written through a link that leaves the root")
+    return path
+
+
+def remove(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
+def keep_mode(member, dest_path):
+    """The extract filter, after the checks in apply_layer: no device files, no setuid or setgid."""
+    if member.ischr() or member.isblk():
+        raise Refused(f"device file {member.name!r}")
+    return member.replace(mode=member.mode & 0o1777, deep=False)
 
 
 def apply_layer(path, root):
     with tarfile.open(path, "r:*") as t:
-        members = []
         for m in t:
-            name = os.path.normpath(m.name.lstrip("/"))
+            name = member_name(m.name)
+            if not name:
+                continue
             base, leaf = os.path.split(name)
             if leaf == ".wh..wh..opq":
-                d = os.path.join(root, base)
+                d = os.path.dirname(inside(root, os.path.join(root, base, leaf)))
                 if os.path.isdir(d) and not os.path.islink(d):
                     for e in os.listdir(d):
-                        p = os.path.join(d, e)
-                        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+                        remove(os.path.join(d, e))
                 continue
             if leaf.startswith(".wh."):
-                p = os.path.join(root, base, leaf[4:])
-                if os.path.isdir(p) and not os.path.islink(p):
-                    shutil.rmtree(p)
-                elif os.path.lexists(p):
-                    os.unlink(p)
+                remove(inside(root, os.path.join(root, base, leaf[4:])))
                 continue
+            if m.ischr() or m.isblk():
+                raise Refused(f"device file {m.name!r}")
+            p = inside(root, os.path.join(root, name))
+            if m.islnk():
+                target = member_name(m.linkname)
+                inside(root, os.path.join(root, target))
+                if not os.path.lexists(os.path.join(root, target)) or os.path.islink(os.path.join(root, target)):
+                    raise Refused(f"hard link {m.name!r} to {m.linkname!r}, which is not a file in the tree")
+                m.linkname = target
             # A later layer may replace a folder with a file or a file with a folder.
-            p = os.path.join(root, name)
             if os.path.lexists(p) and not (m.isdir() and os.path.isdir(p) and not os.path.islink(p)):
-                shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
-            members.append(m)
-        # The "tar" filter: no member outside the root, no device files, no setuid bits.
-        t.extractall(root, members=members, filter="tar", numeric_owner=True)
+                remove(p)
+            m.name = name
+            t.extract(m, root, filter=keep_mode, numeric_owner=True)
 
 
-def main():
-    if len(sys.argv) != 4:
-        fail("usage: cc-oci-unpack <registry/name> <sha256:digest> <dest>")
-    ref, digest, dest = sys.argv[1:4]
-    if not digest.startswith("sha256:") or len(digest) != 71:
-        fail(f"{digest} is not a sha256 digest")
-    registry, _, name = ref.partition("/")
-    # What a run that was cut short left (a killed run never reached its own cleanup).
-    if os.path.isdir(dest):
-        for e in os.listdir(dest):
-            if e.startswith(".new-") or e == ".old":
-                shutil.rmtree(os.path.join(dest, e), ignore_errors=True)
+# --- the tree's record and its check ------------------------------------------------------------
+
+def tree_record(root):
+    rec = {}
+    for dirpath, dirs, files in os.walk(root):
+        dirs.sort()
+        for n in sorted(dirs + files):
+            p = os.path.join(dirpath, n)
+            rel = os.path.relpath(p, root)
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                rec[rel] = ["l", os.readlink(p)]
+            elif stat.S_ISDIR(st.st_mode):
+                rec[rel] = ["d", st.st_mode & 0o7777, st.st_uid, st.st_gid]
+            elif stat.S_ISREG(st.st_mode):
+                h = hashlib.sha256()
+                with open(p, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        h.update(chunk)
+                rec[rel] = ["f", st.st_mode & 0o7777, st.st_uid, st.st_gid, h.hexdigest()]
+            else:
+                rec[rel] = ["o", stat.S_IFMT(st.st_mode)]
+    return rec
+
+
+# What systemd makes inside the tree when it sets up the unit's mounts: the targets of its binds (the
+# data folder, resolv.conf, hosts) and its own run/systemd. At run time the binds cover the first ones.
+# Skipped by --verify only when the image did not have them; everything else must be as unpacked.
+MOUNT_POINTS = ("app/data", "etc/resolv.conf", "etc/hosts", "run/systemd")
+
+
+def made_by_systemd(rel, want):
+    return rel not in want and any(rel == m or rel.startswith(m + "/") for m in MOUNT_POINTS)
+
+
+def verify(dest):
+    cur = dest if os.path.isfile(os.path.join(dest, "tree.json")) else os.path.join(dest, "current")
     try:
-        if open(os.path.join(dest, "digest")).read().strip() == digest and os.path.isdir(os.path.join(dest, "rootfs")):
+        with open(os.path.join(cur, "tree.json")) as f:
+            want = json.load(f)
+    except (OSError, ValueError):
+        raise Refused(f"{cur} has no tree record")
+    have = {k: v for k, v in tree_record(os.path.join(cur, "rootfs")).items() if not made_by_systemd(k, want)}
+    if have != want:
+        changed = sorted(set(have) ^ set(want)) + sorted(k for k in set(have) & set(want) if have[k] != want[k])
+        raise Refused(f"the tree in {cur} is not what was unpacked ({len(changed)} differ, e.g. {changed[:3]})")
+    print("the tree is as unpacked")
+
+
+# --- unpack -------------------------------------------------------------------------------------
+
+def unpack(ref, digest, dest, expect=None, fetch=None):
+    if not digest.startswith("sha256:") or len(digest) != 71:
+        raise Refused(f"{digest} is not a sha256 digest")
+    trees = os.path.join(dest, "trees")
+    cur = os.path.join(dest, "current")
+    os.makedirs(trees, mode=0o700, exist_ok=True)
+    # The first layout (rootfs, image.json and digest straight under <dest>) goes.
+    for e in ("rootfs", "image.json", "digest", ".old"):
+        p = os.path.join(dest, e)
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p, ignore_errors=True)
+        elif os.path.lexists(p):
+            os.unlink(p)
+    # What a run that was cut short left: never-finished trees and stray links.
+    for e in os.listdir(trees):
+        if e.startswith(".new-"):
+            shutil.rmtree(os.path.join(trees, e), ignore_errors=True)
+    for e in os.listdir(dest):
+        if e.startswith(".current-"):
+            os.unlink(os.path.join(dest, e))
+    try:
+        with open(os.path.join(cur, "digest")) as f:
+            same = f.read().strip() == digest
+        if same:
+            with open(os.path.join(cur, "image.json")) as f:
+                check_expect(json.load(f), expect)
             print("unchanged")
             return
     except OSError:
         pass
-    token = json.load(urllib.request.urlopen(f"https://{registry}/token?scope=repository:{name}:pull&service={registry}", timeout=60))["token"]
+    conf, layers, manifest_digest = (fetch or registry_fetch)(ref, digest)
+    # Before a byte of a layer: an image the unit would not run is refused with the old tree in place.
+    check_expect(conf, expect)
+    work = tempfile.mkdtemp(prefix=".new-", dir=trees)
+    try:
+        root = os.path.join(work, "rootfs")
+        os.mkdir(root, 0o755)
+        for layer in layers:
+            with tempfile.NamedTemporaryFile(dir=work) as f:
+                layer(f)
+                f.flush()
+                apply_layer(f.name, root)
+        with open(os.path.join(work, "image.json"), "w") as f:
+            json.dump(conf, f, indent=1)
+        with open(os.path.join(work, "digest"), "w") as f:
+            f.write(digest + "\n")
+        with open(os.path.join(work, "tree.json"), "w") as f:
+            json.dump(tree_record(root), f)
+        final = os.path.join(trees, digest[7:19])
+        if os.path.realpath(cur) == os.path.realpath(final):
+            raise Refused(f"{final} is current but its digest file does not match")
+        shutil.rmtree(final, ignore_errors=True)
+        os.rename(work, final)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    # The swap: one rename of a link. A run cut before it leaves the old tree current.
+    before = os.path.realpath(cur) if os.path.lexists(cur) else None
+    link = os.path.join(dest, f".current-{os.getpid()}")
+    os.symlink(os.path.join("trees", digest[7:19]), link)
+    os.replace(link, cur)
+    # Kept: the tree now current and the one it replaced (a process may still run from it).
+    keep = {os.path.realpath(cur), before}
+    for e in os.listdir(trees):
+        p = os.path.join(trees, e)
+        if os.path.realpath(p) not in keep:
+            shutil.rmtree(p, ignore_errors=True)
+    print(f"unpacked {manifest_digest}")
+
+
+def registry_fetch(ref, digest):
+    """The image's config, a writer per layer (each checks its digest as it writes), and the
+    platform manifest's digest."""
+    registry, _, name = ref.partition("/")
+    token = token_for(registry, name)
     base = f"https://{registry}/v2/{name}"
     top = json.loads(checked(get(f"{base}/manifests/{digest}", token, ACCEPT), digest, "the index"))
     manifest_digest = digest
     if top.get("mediaType") in INDEXES or "manifests" in top:
         pick = [m for m in top["manifests"] if m.get("platform", {}).get("os") == "linux" and m["platform"].get("architecture") == ARCH]
         if not pick:
-            fail(f"no linux/{ARCH} image in {digest}")
+            raise Refused(f"no linux/{ARCH} image in {digest}")
         manifest_digest = pick[0]["digest"]
         top = json.loads(checked(get(f"{base}/manifests/{manifest_digest}", token, ACCEPT), manifest_digest, "the manifest"))
     config = json.loads(checked(get(f"{base}/blobs/{top['config']['digest']}", token), top["config"]["digest"], "the config"))
-    os.makedirs(dest, mode=0o700, exist_ok=True)
-    work = tempfile.mkdtemp(prefix=".new-", dir=dest)
-    try:
-        unpack(base, token, top, config, work, dest, digest)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    print(f"unpacked {manifest_digest}")
 
-
-def unpack(base, token, top, config, work, dest, digest):
-    root = os.path.join(work, "rootfs")
-    os.mkdir(root, 0o755)
-    for layer in top["layers"]:
+    def writer(layer):
         if not layer["mediaType"].endswith(("tar.gzip", "tar+gzip", ".tar")):
-            fail(f"a layer of type {layer['mediaType']} is not supported")
-        with tempfile.NamedTemporaryFile(dir=work) as f:
+            raise Refused(f"a layer of type {layer['mediaType']} is not supported")
+
+        def write(f):
             got = get(f"{base}/blobs/{layer['digest']}", token, out=f)
             if got != layer["digest"]:
-                fail(f"a layer is {got}, not {layer['digest']}")
-            f.flush()
-            apply_layer(f.name, root)
-    cfg = config.get("config", {})
-    with open(os.path.join(work, "image.json"), "w") as f:
-        json.dump({k: cfg.get(k) for k in ("Env", "WorkingDir", "Entrypoint", "Cmd", "User")}, f, indent=1)
-    with open(os.path.join(work, "digest"), "w") as f:
-        f.write(digest + "\n")
-    # Swap: the old tree goes only once the new one is whole.
-    old = os.path.join(dest, ".old")
-    shutil.rmtree(old, ignore_errors=True)
-    os.mkdir(old)
-    for entry in ("rootfs", "image.json", "digest"):
-        if os.path.lexists(os.path.join(dest, entry)):
-            os.rename(os.path.join(dest, entry), os.path.join(old, entry))
-    for entry in ("rootfs", "image.json", "digest"):
-        os.rename(os.path.join(work, entry), os.path.join(dest, entry))
-    shutil.rmtree(old, ignore_errors=True)
+                raise Refused(f"a layer is {got}, not {layer['digest']}")
+        return write
+    return image_config(config.get("config", {})), [writer(layer) for layer in top["layers"]], manifest_digest
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "--verify":
+        return verify(argv[1])
+    expect = None
+    if len(argv) == 5 and argv[3] == "--expect":
+        expect = json.loads(argv[4])
+        argv = argv[:3]
+    if len(argv) != 3:
+        fail("usage: cc-oci-unpack <registry/name> <sha256:digest> <dest> [--expect JSON] | --verify <dest>")
+    unpack(*argv, expect=expect)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        main(sys.argv[1:])
+    except Refused as e:
+        fail(str(e))
     except (OSError, ValueError, KeyError, tarfile.TarError) as e:
         fail(f"{type(e).__name__}: {e}")
