@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.56.0",
+    "date": "2026-12-03",
+    "changes": [
+      "A firewall and agents you run yourself can join ControlClaw: the firewall with a one-time code, each agent with a pairing code from its firewall.",
+      "A self-hosted console keeps its own certificate email on its boxes across updates."
+    ]
+  },
+  {
     "version": "1.55.0",
     "date": "2026-11-26",
     "changes": [
