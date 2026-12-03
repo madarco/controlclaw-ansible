@@ -75,6 +75,15 @@
       # own; without this line a re-run would put the default (ours) back. Quoted: this file is
       # sourced by a root shell script.
       CADDY_ACME_EMAIL={{ caddy_acme_email | default('') | quote }}
+      {% if controlclaw_in_container | bool %}
+      # A container box (controlclaw docs/ops/box-image.md): how it was created, which an update
+      # cannot rediscover. Without these a re-run of a box built from the bare base would run as a VM,
+      # one with Docker inside would stop managing it, and one with the tun device would move
+      # Tailscale to userspace. Only in a container: a VM's file is as it was.
+      IN_CONTAINER=true
+      USES_DOCKER={{ 'true' if controlclaw_uses_docker | bool else 'false' }}
+      TAILSCALE_TUN={{ 'true' if tailscale_tun_device | bool else 'false' }}
+      {% endif %}
       {% if box_role == 'mitm' %}
       ORG_ID={{ org_id | default('') }}
       CONTROLCLAW_URL={{ controlclaw_url | default('') }}

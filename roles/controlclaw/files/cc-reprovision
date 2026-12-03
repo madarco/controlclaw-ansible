@@ -255,6 +255,7 @@ vars=$(BOX_ROLE="$ROLE" VM_ID="$VM_ID" VM_HOSTNAME="$VM_HOSTNAME" PROXY_IP="${PR
   MITM_IP="$(read_key mitm_box_private_ip)" MITM_PUB="$(read_pem mitm_pinned_pubkey.pem)" \
   ORG_ID="$ORG_ID" CONTROLCLAW_URL="$CONTROLCLAW_URL" \
   MITM_PRIVATE_SUBNET="${MITM_PRIVATE_SUBNET:-}" MITM_PUBLIC_IFACE="${MITM_PUBLIC_IFACE:-}" \
+  IN_CONTAINER="${IN_CONTAINER:-}" USES_DOCKER="${USES_DOCKER:-}" TAILSCALE_TUN="${TAILSCALE_TUN:-}" \
   python3 -I -c '
 import json, os
 role = os.environ["BOX_ROLE"]
@@ -286,9 +287,13 @@ agent = (("proxy_ip", "PROXY_IP"), ("config_api_url", "CONFIG_URL"),
          ("mitm_box_private_ip", "MITM_IP"), ("mitm_vm_public_key", "MITM_PUB"))
 mitm = (("org_id", "ORG_ID"), ("controlclaw_url", "CONTROLCLAW_URL"),
         ("mitm_private_subnet", "MITM_PRIVATE_SUBNET"), ("mitm_public_iface", "MITM_PUBLIC_IFACE"))
+# A container box (update.conf has these lines only there): how it was created. A VM, or a pin
+# written before they existed, has none, and nothing is added.
+container = (("controlclaw_in_container", "IN_CONTAINER"), ("controlclaw_uses_docker", "USES_DOCKER"),
+             ("tailscale_tun_device", "TAILSCALE_TUN"))
 # An empty value omits the key rather than passing "", so the role falls back to its own default
 # instead of overwriting a working setting with nothing.
-for key, env in shared + (mitm if role == "mitm" else agent):
+for key, env in shared + container + (mitm if role == "mitm" else agent):
     if os.environ.get(env):
         v[key] = os.environ[env]
 print(json.dumps(v))')
