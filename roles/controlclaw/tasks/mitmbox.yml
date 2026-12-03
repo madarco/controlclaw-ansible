@@ -228,14 +228,10 @@
 # two octets (172.30.40.0/24 and 172.30.41.0/24): there the address is matched by real membership,
 # or DNS and every gate would listen on the outside network.
 - name: Discover this box's private IP (address in the org subnet)
+  # The container branch is inline, so a VM's command is byte for byte the one it always ran.
   ansible.builtin.shell: >-
-    {% if controlclaw_in_container | bool %}
-    ip -4 -o addr show | awk '{print $4}' |
-    python3 -Ic 'import ipaddress, sys; n = ipaddress.ip_network(sys.argv[1], strict=False); print(next((str(i.ip) for i in map(ipaddress.ip_interface, sys.stdin.read().split()) if i.ip in n), ""))' {{ mitm_private_subnet | quote }}
-    {% else %}
-    ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 |
-    grep -E '^{{ mitm_private_subnet.split('.')[0:2] | join('.') | regex_escape }}\.' | head -1
-    {% endif %}
+    {% if controlclaw_in_container | bool %}ip -4 -o addr show | awk '{print $4}' | python3 -Ic 'import ipaddress, sys; n = ipaddress.ip_network(sys.argv[1], strict=False); print(next((str(i.ip) for i in map(ipaddress.ip_interface, sys.stdin.read().split()) if i.ip in n), ""))' {{ mitm_private_subnet | quote }}{% else %}ip -4 -o addr show | awk '{print $4}' | cut -d/ -f1 |
+    grep -E '^{{ mitm_private_subnet.split('.')[0:2] | join('.') | regex_escape }}\.' | head -1{% endif %}
   args:
     executable: /bin/bash
   register: mitm_self_private_ip
