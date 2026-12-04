@@ -136,7 +136,6 @@
         bin: vm-agent
         migrate_role: agent
 
-# The Rust binary picks the brain entry from CC_SERVICE.
 # The console in the owner's browser, for the links back and the origins the vm-agent accepts, when
 # the box calls a console with nothing public on its private name (console-private.yml).
 - name: The console's address in the owner's browser
@@ -148,6 +147,7 @@
     mode: '0600'
   when: cc_console_private | default(false) | bool and cc_console_browser_origin | default('') | length > 0
 
+# The Rust binary picks the brain entry from CC_SERVICE.
 - name: Create controlclaw-agent systemd service
   ansible.builtin.copy:
     dest: /etc/systemd/system/controlclaw-agent.service
