@@ -44,17 +44,21 @@
 
 # What the runtime wrote while it still ran as root (a box from before its account) becomes its
 # account's, once. The runtime can write links here, so nothing is followed: chown -R and chmod -R do
-# not go through a link they meet, and -h changes the link itself. The account can only make files of
-# its own, so after this once nothing matches and nothing runs.
+# not go through a link they meet, and -h changes the link itself. Once means once: a marker records
+# it, because "a file not the account's" could match again (a root-owned file the runtime hard-links
+# in, where fs.protected_hardlinks is off) and would hand that file to the account.
 - name: Give the connector's account the data it wrote as root (container, once)
   ansible.builtin.shell:
     cmd: |
       set -euo pipefail
-      d=/opt/controlclaw/connector
-      [ -n "$(find "$d" -mindepth 1 ! -user cc-connector -print -quit)" ] || exit 0
-      chown -R -P -h cc-connector:cc-connector "$d"
-      chmod -R u=rwX,go= "$d"
-      echo changed
+      d=/opt/controlclaw/connector m=/etc/controlclaw/connector-data-owned
+      [ ! -e "$m" ] || exit 0
+      if [ -n "$(find "$d" -mindepth 1 ! -user cc-connector -print -quit)" ]; then
+        chown -R -P -h cc-connector:cc-connector "$d"
+        chmod -R u=rwX,go= "$d"
+        echo changed
+      fi
+      : > "$m"
     executable: /bin/bash
   register: connector_data_owner
   changed_when: "'changed' in connector_data_owner.stdout"
