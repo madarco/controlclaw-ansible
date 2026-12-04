@@ -147,13 +147,13 @@ class ReleaseTest(unittest.TestCase):
 
     PINS = (
         '  binaries:\n'
-        '    vm-agent: { asset: "vm-agent-x86_64-linux-musl", sha256: "a" }\n'
-        '    cc-proxy: { asset: "cc-proxy-x86_64-linux-musl", sha256: "b" }\n'
+        '    vm-agent: { asset: "vm-agent-x86_64-linux-musl", sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }\n'
+        '    cc-proxy: { asset: "cc-proxy-x86_64-linux-musl", sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }\n'
         '  ui:\n'
-        '    app.css: { asset: "mitm-agent-ui-app.css", sha256: "c" }\n'
+        '    app.css: { asset: "mitm-agent-ui-app.css", sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }\n'
         '  binaries_aarch64:\n'
-        '    vm-agent: { asset: "vm-agent-aarch64-linux-musl", sha256: "d" }\n'
-        '    cc-proxy: { asset: "cc-proxy-aarch64-linux-musl", sha256: "e" }\n'
+        '    vm-agent: { asset: "vm-agent-aarch64-linux-musl", sha256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" }\n'
+        '    cc-proxy: { asset: "cc-proxy-aarch64-linux-musl", sha256: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }\n'
     )
 
     def test_refuses_a_rust_pin_without_aarch64_builds(self):
@@ -163,18 +163,28 @@ class ReleaseTest(unittest.TestCase):
         one_missing = self.PINS.rsplit('    cc-proxy: { asset: "cc-proxy-aarch64', 1)[0]
         cases = (
             ('x86_64 only', x86_only, False, 'pins no aarch64 builds'),
-            ('one missing', one_missing, False, 'pins no aarch64 build of cc-proxy'),
+            ('one missing', one_missing, False, 'cc-proxy is missing'),
             ('both', self.PINS, True, None),
+            # Review of PR 43, finding 3: the content, not only the names.
+            ('no sha256', self.PINS.replace(f'sha256: "{"e" * 64}"', 'sha256: ""'), False, 'cc-proxy has no sha256'),
+            ('an empty entry', self.PINS.replace('    cc-proxy: { asset: "cc-proxy-aarch64-linux-musl", sha256: "' + 'e' * 64 + '" }', '    cc-proxy: {}'), False, 'cc-proxy has no sha256, cc-proxy has no aarch64 asset'),
+            ('the x86_64 asset pasted', self.PINS.replace('"cc-proxy-aarch64-linux-musl"', '"cc-proxy-x86_64-linux-musl"'), False, 'cc-proxy has no aarch64 asset'),
+            ('quoted names', self.PINS.replace('    vm-agent:', '    "vm-agent":').replace('    cc-proxy:', "    'cc-proxy':"), True, None),
+            ('a comment on the header', self.PINS.replace('  binaries_aarch64:\n', '  binaries_aarch64:   # both architectures\n'), True, None),
+            ('one field per line', self.PINS.split('  binaries_aarch64:\n')[0] + '  binaries_aarch64:\n'
+                + ''.join(f'    {n}:\n      asset: "{n}-aarch64-linux-musl"\n      sha256: "{c * 64}"\n' for n, c in (('vm-agent', 'd'), ('cc-proxy', 'e'))), True, None),
         )
-        for name, pins, ok, said in cases:
+        # A release that goes through takes its version: each one that may passes with the next.
+        for i, (name, pins, ok, said) in enumerate(cases):
             with self.subTest(name):
                 (role / 'vars/rust_release.yml').write_text('cc_rust_release:\n  version: "1.11.0"\n' + pins)
                 self.with_openclaw(record=self.PASSED)
-                r = self.release('99.0.0', 'x')
+                version = f'99.0.{i}'
+                r = self.release(version, 'x')
                 self.assertEqual(r.returncode == 0, ok, r.stderr)
                 if said:
                     self.assertIn(said, r.stderr)
-                    self.assertNotIn('v99.0.0', git(self.dir, 'tag'))
+                    self.assertNotIn(f'v{version}', git(self.dir, 'tag'))
 
     def test_the_real_pin_has_aarch64_builds(self):
         pins = yaml.safe_load((ROOT / 'roles/controlclaw/vars/rust_release.yml').read_text())['cc_rust_release']

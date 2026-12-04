@@ -1,0 +1,95 @@
+---
+# A console with nothing public (controlclaw apps/saas/docs/features/docker-agents.md, "A console
+# with nothing public"): the console runs in a container on the same Docker as this box and is
+# reached at https://console.controlclaw.internal through its relay, with a certificate from its own
+# CA. The console passes:
+#
+#   cc_console_ca_pem          the callback CA, constrained to console.controlclaw.internal
+#   cc_console_pages_ca_pem    the pages CA, constrained to localhost (the firewall checks its agents' pages with it)
+#   cc_console_relay_ip        the relay's address on the organization's outside network (the firewall's proxy dials it)
+#   cc_console_browser_origin  the console in the owner's browser (links back, the noVNC frame)
+#   cc_tls_cert_pem, cc_tls_key_pem   this box's certificate for its .localhost pages (caddy.yml)
+#
+# All of it is used only on the box container image: /etc/controlclaw/base-image says IMAGE=container.
+# That file is read here, never taken from a var (controlclaw_in_container is a var, and the vars
+# file could set it). A VM has no such file and ignores every one of these vars. The Rust that reads
+# the CA files checks the same file again, and refuses a CA that is not constrained to its one name.
+
+- name: Read the base image marker (the box container image says IMAGE=container)
+  ansible.builtin.slurp:
+    src: /etc/controlclaw/base-image
+  register: cc_base_image_marker
+  failed_when: false
+
+- name: Decide whether this box is the box container image
+  ansible.builtin.set_fact:
+    cc_box_container_image: >-
+      {{ (cc_base_image_marker.content | default('') | b64decode).splitlines()
+         | map('trim') | select('match', '^IMAGE=["\x27]?container["\x27]?$') | list | length > 0 }}
+
+# On an update the vars carry no PEM (cc-reprovision rebuilds them from update.conf): the files the
+# first run wrote are what this box keeps using.
+- name: Read the console's CAs this box already has (an update)
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - /etc/controlclaw/console-ca.pem
+    - /etc/controlclaw/console-pages-ca.pem
+  register: cc_console_cas_on_disk
+  failed_when: false
+  when: cc_box_container_image | bool
+
+- name: The console's CAs, from the vars or from this box
+  ansible.builtin.set_fact:
+    cc_console_ca: >-
+      {{ cc_console_ca_pem | default('', true)
+         or ((cc_console_cas_on_disk.results | default([]))[0].content | default('') | b64decode) }}
+    cc_console_pages_ca: >-
+      {{ cc_console_pages_ca_pem | default('', true)
+         or ((cc_console_cas_on_disk.results | default([]))[1].content | default('') | b64decode) }}
+  when: cc_box_container_image | bool
+
+- name: Decide whether this box calls a console with nothing public
+  ansible.builtin.set_fact:
+    cc_console_private: "{{ cc_box_container_image | bool and (cc_console_ca | default('') | trim | length > 0) }}"
+
+- name: Say that the private console's vars are ignored on a box that is not the container image
+  ansible.builtin.debug:
+    msg: >-
+      cc_console_ca_pem is set, but /etc/controlclaw/base-image does not say IMAGE=container:
+      this box ignores it and calls {{ controlclaw_url | default(config_api_url | default('the console')) }} as given.
+  when: not cc_box_container_image | bool and cc_console_ca_pem | default('') | length > 0
+
+- name: The console's callback CA, for this box's own clients
+  ansible.builtin.copy:
+    dest: /etc/controlclaw/console-ca.pem
+    content: "{{ cc_console_ca | trim }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+  when: cc_console_private | bool
+
+# The first boot's progress reports (Python) and git trust the system's store. The CA can vouch for
+# console.controlclaw.internal only; the proxy keeps it out of the roots it checks other sites with.
+- name: The console's callback CA in the system's store
+  ansible.builtin.copy:
+    dest: /usr/local/share/ca-certificates/controlclaw-console.crt
+    content: "{{ cc_console_ca | trim }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+  register: cc_console_ca_store
+  when: cc_console_private | bool
+
+- name: Update the system's store
+  ansible.builtin.command: update-ca-certificates
+  when: cc_console_private | bool and cc_console_ca_store is changed
+
+- name: The console's pages CA, for the firewall's calls to its agents by name
+  ansible.builtin.copy:
+    dest: /etc/controlclaw/console-pages-ca.pem
+    content: "{{ cc_console_pages_ca | trim }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+  when: cc_console_private | bool and box_role == 'mitm' and cc_console_pages_ca | default('') | trim | length > 0

@@ -137,6 +137,17 @@
         migrate_role: agent
 
 # The Rust binary picks the brain entry from CC_SERVICE.
+# The console in the owner's browser, for the links back and the origins the vm-agent accepts, when
+# the box calls a console with nothing public on its private name (console-private.yml).
+- name: The console's address in the owner's browser
+  ansible.builtin.copy:
+    dest: /opt/controlclaw/keys/console_browser_origin
+    content: "{{ cc_console_browser_origin }}"
+    owner: "{{ controlclaw_user }}"
+    group: "{{ controlclaw_user }}"
+    mode: '0600'
+  when: cc_console_private | default(false) | bool and cc_console_browser_origin | default('') | length > 0
+
 - name: Create controlclaw-agent systemd service
   ansible.builtin.copy:
     dest: /etc/systemd/system/controlclaw-agent.service
@@ -168,6 +179,11 @@
       Environment=OPENCLAW_GATEWAY_PORT={{ openclaw_gateway_port }}
       # The unit Start / Stop / Restart / Logs act on.
       Environment=CC_SERVICE={{ 'gbrain' if box_role == 'gbrain' else 'openclaw' }}
+      {% if cc_console_private | default(false) | bool %}
+      # A console with nothing public (console-private.yml): its CA, for its private name only. The
+      # agent checks again that this is the box container image and that the CA is constrained.
+      Environment=CC_CONTROL_PLANE_CA=/etc/controlclaw/console-ca.pem
+      {% endif %}
       {% if mitm_box_private_ip is defined and mitm_box_private_ip | length > 0 %}
       # Behind the org firewall every request it inspects is signed by its CA. The agent adds this
       # file to the roots it trusts (T-88), and the OpenClaw CLIs it runs, which are Node and do not

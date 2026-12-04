@@ -11,8 +11,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 
 if [ "${1:-}" != "--here" ]; then
-  docker build -q -t cc-rust-runtime-test "$HERE/rust-runtime" >/dev/null || exit 1
-  exec docker run --rm -v "$REPO:/repo:ro" cc-rust-runtime-test bash /repo/tests/rust-runtime.test.sh --here
+  # amd64 whatever the machine: the cases with no -e ansible_architecture take the container's own,
+  # and they are written for x86_64 (on an arm64 Mac, 4 of them failed).
+  docker build --platform linux/amd64 -q -t cc-rust-runtime-test "$HERE/rust-runtime" >/dev/null || exit 1
+  exec docker run --platform linux/amd64 --rm -v "$REPO:/repo:ro" cc-rust-runtime-test bash /repo/tests/rust-runtime.test.sh --here
 fi
 [ -f /.dockerenv ] || { echo "run without --here: this writes /etc/controlclaw and /opt/controlclaw"; exit 2; }
 

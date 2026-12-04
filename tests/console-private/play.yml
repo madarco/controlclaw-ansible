@@ -1,0 +1,26 @@
+# For tests/console-private.test.sh: the private console's tasks, then the Caddyfiles rendered.
+- hosts: localhost
+  connection: local
+  gather_facts: true
+  vars_files:
+    - ../../roles/controlclaw/defaults/main.yml
+  vars:
+    role_path: "{{ playbook_dir }}/../../roles/controlclaw"
+    controlclaw_user: controlclaw
+    vm_hostname: atlas.localhost
+    config_api_url: https://console.controlclaw.internal/api/vm-agent/config
+    controlclaw_url: https://console.controlclaw.internal
+  tasks:
+    - ansible.builtin.include_tasks: ../../roles/controlclaw/tasks/console-private.yml
+    - name: Say what was decided
+      ansible.builtin.copy:
+        dest: /tmp/decided
+        content: "private={{ cc_console_private }} container={{ cc_box_container_image }}\n"
+    - ansible.builtin.set_fact:
+        cc_pages_tls: "{{ cc_box_container_image | bool and cc_tls_cert_pem | default('') | length > 0 }}"
+    - ansible.builtin.template:
+        src: ../../roles/controlclaw/templates/Caddyfile.j2
+        dest: /tmp/Caddyfile
+    - ansible.builtin.template:
+        src: ../../roles/controlclaw/templates/Caddyfile-mitm.j2
+        dest: /tmp/Caddyfile-mitm

@@ -53,6 +53,40 @@
     cc_handle_alias: "{{ pool_handle_file.stdout if (pool_handle_file.rc == 0 and pool_handle_file.stdout is match('^[a-z0-9][a-z0-9-]{0,62}\\.' ~ (vm_hostname.split('.', 1)[1] | regex_escape) ~ '$')) else '' }}"
   when: vm_hostname is defined and vm_hostname | length > 0
 
+# A box whose pages are at <name>.localhost (a console with nothing public, console-private.yml):
+# the console's certificate for its names, served instead of asking an ACME server, which cannot
+# issue for .localhost. Written once and never over: the console renews it in these files itself
+# (its daily docker-certs job), and an update must not put the first one back. Container image only.
+- name: The box's pages key, from the console (a console with nothing public)
+  ansible.builtin.copy:
+    dest: /etc/caddy/cc-pages.key
+    content: "{{ cc_tls_key_pem | trim }}\n"
+    owner: root
+    group: caddy
+    mode: '0640'
+    force: false
+  no_log: true
+  when: cc_box_container_image | default(false) | bool and cc_tls_key_pem | default('') | length > 0
+
+- name: The box's pages certificate, from the console
+  ansible.builtin.copy:
+    dest: /etc/caddy/cc-pages.crt
+    content: "{{ cc_tls_cert_pem | trim }}\n"
+    owner: root
+    group: caddy
+    mode: '0644'
+    force: false
+  when: cc_box_container_image | default(false) | bool and cc_tls_cert_pem | default('') | length > 0
+
+- name: Look for the box's pages certificate
+  ansible.builtin.stat:
+    path: /etc/caddy/cc-pages.crt
+  register: cc_pages_cert_file
+
+- name: Decide whether Caddy serves the console's certificate
+  ansible.builtin.set_fact:
+    cc_pages_tls: "{{ cc_box_container_image | default(false) | bool and cc_pages_cert_file.stat.exists | default(false) }}"
+
 - name: Write the Caddyfile
   ansible.builtin.template:
     src: "{{ 'Caddyfile-mitm.j2' if box_role == 'mitm' else ('Caddyfile-gbrain.j2' if box_role == 'gbrain' else 'Caddyfile.j2') }}"

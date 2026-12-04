@@ -134,6 +134,18 @@
   loop: ['80', '443']
   when: box_role in ['openclaw', 'gbrain'] and proxy_ip | length > 0
 
+# An agent in Docker: its firewall calls it on its own address on the agents network (the console's
+# identities give it as dial_ip), by its name for TLS. 443 from that one address, on the box
+# container image only; at Hetzner the firewall comes through the proxy box like everyone else.
+- name: Allow HTTPS from the organization's firewall (an agent in Docker)
+  community.general.ufw:
+    rule: allow
+    from_ip: "{{ mitm_box_private_ip }}"
+    port: '443'
+    proto: tcp
+    comment: 'firewall (Docker)'
+  when: box_role == 'openclaw' and cc_box_container_image | default(false) | bool and mitm_box_private_ip | default('') | length > 0
+
 # The base image is built without a proxy_ip and therefore carries the any-source rules;
 # drop them once the real box knows its proxy.
 - name: Remove any-source HTTP/HTTPS rules once the proxy is known (agent, brain)
