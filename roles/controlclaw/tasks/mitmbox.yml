@@ -158,7 +158,8 @@
 #     the outside network. This chain is in the forward hook, ahead of anything else, and does not rest
 #     on UFW: a boot unit loads it before the network, on every start. Its policy is drop, so a packet
 #     with a forged source or over IPv6 is dropped too, not only the agents' subnet. With Docker inside
-#     (controlclaw_uses_docker) Docker's own bridges still forward; the agents' network is never one.
+#     (controlclaw_uses_docker) Docker's own containers still reach out, and only replies go back in
+#     to them: a packet from an agent with a forged source cannot open a connection to one.
 #     The proxy and the firewall agent require the unit: a firewall whose drop did not load stays down
 #     and shows as down, instead of resting on UFW without a word. ---
 - name: Container firewall | the forward drop for the agents' network
@@ -178,7 +179,7 @@
           ip saddr {{ mitm_private_subnet }} drop
           ip daddr {{ mitm_private_subnet }} drop
           iifname { "docker0", "br-*" } accept
-          oifname { "docker0", "br-*" } accept{% endif %}
+          oifname { "docker0", "br-*" } ct state established,related accept{% endif %}
 
         }
       }
@@ -236,13 +237,22 @@
     - controlclaw-mitm-agent
   when: not ci_test and controlclaw_in_container | bool
 
+# Started, never restarted: the proxy and the firewall agent Require= it, so a restart would restart
+# them too, cutting every connection through the proxy. Changed rules are loaded with nft directly
+# (the file deletes and remakes its own table), and the unit loads the same file at the next start.
 - name: Container firewall | load it now
   ansible.builtin.systemd:
     name: cc-noforward
     enabled: true
-    state: "{{ 'restarted' if (noforward_rules is changed or noforward_unit is changed) else 'started' }}"
+    state: started
     daemon_reload: true
   when: not ci_test and controlclaw_in_container | bool
+
+- name: Container firewall | load changed rules without restarting the proxy
+  ansible.builtin.command:
+    cmd: /usr/sbin/nft -f /etc/controlclaw/noforward.nft
+  changed_when: true
+  when: not ci_test and controlclaw_in_container | bool and noforward_rules is changed
 
 # --- DNS: the OpenClaw boxes' egress is transparently redirected by IP (redsocks), so they must
 #     resolve names first. They point /etc/resolv.conf at this box; dnsmasq forwards upstream
