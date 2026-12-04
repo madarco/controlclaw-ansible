@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.57.0",
+    "date": "2026-12-04",
+    "changes": [
+      "Agents can run in Docker on a console you host yourself.",
+      "Fixes for updating a firewall and agents you run from the console."
+    ]
+  },
+  {
     "version": "1.56.0",
     "date": "2026-12-03",
     "changes": [
