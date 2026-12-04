@@ -23,7 +23,9 @@ LIST="${CC_CHROME_LIST:-/etc/apt/controlclaw/google-chrome.list}"
 KEY="${CC_CHROME_KEY:-/usr/share/keyrings/google-chrome.gpg}"
 SOURCES="${CC_CHROME_SOURCES:-https://dl.google.com/linux/chrome/deb https://dl-ssl.google.com/linux/chrome/deb}"
 PACKAGE=google-chrome-stable
-INDEX=dists/stable/main/binary-amd64/Packages.gz
+# The box's own architecture (amd64 on a VM, arm64 on an arm64 Docker host): Google's repository has both.
+DEBARCH=$(dpkg --print-architecture)
+INDEX=dists/stable/main/binary-$DEBARCH/Packages.gz
 
 say() { echo "cc-chrome-install: $*" >&2; }
 
@@ -47,7 +49,7 @@ apt_chrome() { DEBIAN_FRONTEND=noninteractive apt-get -o "Dir::Etc::sourcelist=$
 [ -s "$KEY" ] || { say "Google's signing key is not on the box ($KEY)"; exit 1; }
 mkdir -p "$(dirname "$LIST")" "$REPO" || exit 1
 chmod 0755 "$REPO"
-printf 'deb [arch=amd64 signed-by=%s] file://%s stable main\n' "$KEY" "$REPO" > "$LIST.new" && mv -f "$LIST.new" "$LIST" || exit 1
+printf 'deb [arch=%s signed-by=%s] file://%s stable main\n' "$DEBARCH" "$KEY" "$REPO" > "$LIST.new" && mv -f "$LIST.new" "$LIST" || exit 1
 
 fetch dists/stable/InRelease 30 || exit 1
 fetch "$INDEX" 30 || exit 1

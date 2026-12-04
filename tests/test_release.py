@@ -138,12 +138,47 @@ class ReleaseTest(unittest.TestCase):
         (role / 'vars').mkdir(parents=True)
         for version, ok in (('1.8.0', False), ('1.9.0', True)):
             with self.subTest(version=version):
-                (role / 'vars/rust_release.yml').write_text(f'cc_rust_release:\n  version: "{version}"\n')
+                (role / 'vars/rust_release.yml').write_text(f'cc_rust_release:\n  version: "{version}"\n' + self.PINS)
                 self.with_openclaw(record=self.PASSED)
                 r = self.release('99.0.0', 'x')
                 self.assertEqual(r.returncode == 0, ok, r.stderr)
                 if not ok:
                     self.assertIn("do not write ControlClaw's instructions", r.stderr)
+
+    PINS = (
+        '  binaries:\n'
+        '    vm-agent: { asset: "vm-agent-x86_64-linux-musl", sha256: "a" }\n'
+        '    cc-proxy: { asset: "cc-proxy-x86_64-linux-musl", sha256: "b" }\n'
+        '  ui:\n'
+        '    app.css: { asset: "mitm-agent-ui-app.css", sha256: "c" }\n'
+        '  binaries_aarch64:\n'
+        '    vm-agent: { asset: "vm-agent-aarch64-linux-musl", sha256: "d" }\n'
+        '    cc-proxy: { asset: "cc-proxy-aarch64-linux-musl", sha256: "e" }\n'
+    )
+
+    def test_refuses_a_rust_pin_without_aarch64_builds(self):
+        role = self.dir / 'roles/controlclaw'
+        (role / 'vars').mkdir(parents=True)
+        x86_only = self.PINS.split('  binaries_aarch64:\n')[0]
+        one_missing = self.PINS.rsplit('    cc-proxy: { asset: "cc-proxy-aarch64', 1)[0]
+        cases = (
+            ('x86_64 only', x86_only, False, 'pins no aarch64 builds'),
+            ('one missing', one_missing, False, 'pins no aarch64 build of cc-proxy'),
+            ('both', self.PINS, True, None),
+        )
+        for name, pins, ok, said in cases:
+            with self.subTest(name):
+                (role / 'vars/rust_release.yml').write_text('cc_rust_release:\n  version: "1.11.0"\n' + pins)
+                self.with_openclaw(record=self.PASSED)
+                r = self.release('99.0.0', 'x')
+                self.assertEqual(r.returncode == 0, ok, r.stderr)
+                if said:
+                    self.assertIn(said, r.stderr)
+                    self.assertNotIn('v99.0.0', git(self.dir, 'tag'))
+
+    def test_the_real_pin_has_aarch64_builds(self):
+        pins = yaml.safe_load((ROOT / 'roles/controlclaw/vars/rust_release.yml').read_text())['cc_rust_release']
+        self.assertEqual(set(pins['binaries']), set(pins['binaries_aarch64']))
 
     def test_version_reader(self):
         def read():

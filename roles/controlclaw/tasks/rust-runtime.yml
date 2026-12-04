@@ -6,7 +6,7 @@
 #     migrate_env: <the store paths the unit gives the agent, optional> }
 # It sets `cc_rust_dir`, the folder of the pinned release, which the unit templates run from.
 #
-# There is no Node build to go back to. Anything that goes wrong here (not x86_64, a download that
+# There is no Node build to go back to. Anything that goes wrong here (not x86_64 or aarch64, a download that
 # fails, a binary or page asset that is not the pinned one, stores the Rust build cannot read) fails
 # the run before a unit is written: the update shows as failed and the units keep running what they
 # ran before. Fix the cause and run the update again; to go back, pin the previous release.
@@ -18,14 +18,28 @@
   ansible.builtin.include_vars:
     file: rust_release.yml
 
-- name: Rust | x86_64 only
+- name: Rust | x86_64 or aarch64
   ansible.builtin.assert:
     that:
-      - ansible_architecture == 'x86_64'
+      - ansible_architecture in ['x86_64', 'aarch64']
       - cc_rust_release.version | length > 0
     fail_msg: >-
       This box is {{ ansible_architecture }}, or no Rust release is pinned. The role installs the
-      x86_64 builds only, and there is no Node build of these components any more.
+      x86_64 and aarch64 builds only, and there is no Node build of these components any more.
+
+# An aarch64 box (an arm64 Docker host: a Mac, an Ampere server) runs the release's aarch64 builds,
+# pinned in the same file (`binaries_aarch64`, rust/scripts/build-release.sh). The page assets are
+# the same files on both. An x86_64 box skips this and reads `binaries` as before.
+- name: Rust | the release has aarch64 builds
+  ansible.builtin.assert:
+    that: cc_rust_release.binaries_aarch64 | default({}) | length > 0
+    fail_msg: "This box is aarch64, and Rust release {{ cc_rust_release.version }} pins no aarch64 builds."
+  when: ansible_architecture == 'aarch64'
+
+- name: Rust | the aarch64 builds
+  ansible.builtin.set_fact:
+    cc_rust_release: "{{ cc_rust_release | combine({'binaries': cc_rust_release.binaries_aarch64}) }}"
+  when: ansible_architecture == 'aarch64'
 
 - name: Rust | the binaries these components need
   ansible.builtin.set_fact:

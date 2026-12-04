@@ -85,6 +85,30 @@ if not m or tuple(map(int, m.groups())) <= (1, 8, 0):
 PY
 fi
 
+# Every release's box image is built for amd64 and arm64 (controlclaw docs/ops/box-image.md), and an
+# arm64 box installs the aarch64 builds (tasks/rust-runtime.yml): a pin without them would stop every
+# arm64 box and the arm64 image build.
+if [ -f "$rust" ]; then
+  python3 - "$rust" <<'PY' || exit 1
+import re, sys
+blocks, current = {}, None
+for line in open(sys.argv[1]).read().splitlines():
+    m = re.match(r'^  (\w+):\s*$', line)
+    if m:
+        current = blocks.setdefault(m.group(1), set())
+        continue
+    m = re.match(r'^    ([\w.-]+):', line)
+    if m and current is not None:
+        current.add(m.group(1))
+    elif re.match(r'^\s{0,2}\S', line):
+        current = None
+missing = sorted(blocks.get('binaries', set()) - blocks.get('binaries_aarch64', set()))
+if 'binaries_aarch64' not in blocks or missing:
+    sys.exit("release.sh: vars/rust_release.yml pins no aarch64 build" + (f" of {', '.join(missing)}" if missing and 'binaries_aarch64' in blocks else "s")
+             + " (binaries_aarch64); pin a Rust release made by rust/scripts/build-release.sh with both architectures")
+PY
+fi
+
 python3 - "$version" "$(date -u +%F)" "$@" <<'PY'
 import json, re, sys
 

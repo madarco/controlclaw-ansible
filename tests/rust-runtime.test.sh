@@ -38,7 +38,16 @@ cc_rust_release:
     vm-agent: { asset: "vm-agent-x86_64-linux-musl", sha256: "${2:-$(sha "$STAGE/vm-agent-x86_64-linux-musl")}" }
     cc-migrate: { asset: "cc-migrate-x86_64-linux-musl", sha256: "$(sha "$STAGE/cc-migrate-x86_64-linux-musl")" }
 YML
+  [ "${ARM_PINS:-1}" = 1 ] || return 0
+  cat >> /work/roles/controlclaw/vars/rust_release.yml <<YML
+  binaries_aarch64:
+    vm-agent: { asset: "vm-agent-aarch64-linux-musl", sha256: "$(sha "$STAGE/vm-agent-aarch64-linux-musl")" }
+    cc-migrate: { asset: "cc-migrate-aarch64-linux-musl", sha256: "$(sha "$STAGE/cc-migrate-aarch64-linux-musl")" }
+YML
 }
+# The aarch64 builds: other bytes than the x86_64 ones, so the test sees which were installed.
+printf '#!/bin/sh\necho rust vm-agent aarch64\n' > "$STAGE/vm-agent-aarch64-linux-musl"
+printf '#!/bin/sh\necho "{\\"checked\\":0,\\"unreadable\\":0}"\n# aarch64\nexit 0\n' > "$STAGE/cc-migrate-aarch64-linux-musl"
 fresh() { rm -rf /etc/controlclaw/runtime /opt/controlclaw/agent /opt/controlclaw/mitm /opt/controlclaw/rust /tmp/cc_rust_dir /usr/local/bin/cc-runtime-fallback /etc/systemd/system/cc-runtime-fallback@.service; }
 play() { (cd /work && ansible-playbook -i localhost, tests/rust-runtime/play.yml -e cc_rust_source=files "$@" > /tmp/play.log 2>&1); }
 # The Node fallback's leftovers, as a box from before this role has them.
@@ -78,7 +87,25 @@ pins 1.0.0
 fresh; (cd /work && ansible-playbook -i localhost, tests/rust-runtime/play.yml -e cc_rust_source=release > /tmp/play.log 2>&1)
 [ $? != 0 ] && pass "a download that fails fails the run" || fail "a download that fails fails the run"
 
+fresh; play
+[ $? = 0 ] && cmp -s /opt/controlclaw/rust/1.0.0/vm-agent "$STAGE/vm-agent-x86_64-linux-musl" \
+  && cmp -s /opt/controlclaw/rust/1.0.0/cc-migrate "$STAGE/cc-migrate-x86_64-linux-musl" \
+  && pass "x86_64: the x86_64 builds, also when the release has aarch64 ones" \
+  || { fail "x86_64: the x86_64 builds, also when the release has aarch64 ones"; tail -20 /tmp/play.log; }
+
 fresh; play -e ansible_architecture=aarch64
+[ $? = 0 ] && cmp -s /opt/controlclaw/rust/1.0.0/vm-agent "$STAGE/vm-agent-aarch64-linux-musl" \
+  && cmp -s /opt/controlclaw/rust/1.0.0/cc-migrate "$STAGE/cc-migrate-aarch64-linux-musl" \
+  && pass "aarch64: the aarch64 builds" \
+  || { fail "aarch64: the aarch64 builds"; tail -20 /tmp/play.log; }
+
+fresh; ARM_PINS=0 pins 1.0.0; play -e ansible_architecture=aarch64
+[ $? != 0 ] && [ ! -e /opt/controlclaw/rust ] && grep -q "pins no aarch64 builds" /tmp/play.log \
+  && pass "aarch64 with a release that has no aarch64 builds fails the run" \
+  || { fail "aarch64 with a release that has no aarch64 builds fails the run"; tail -20 /tmp/play.log; }
+pins 1.0.0
+
+fresh; play -e ansible_architecture=riscv64
 [ $? != 0 ] && [ ! -e /opt/controlclaw/rust ] && pass "another architecture fails the run" || fail "another architecture fails the run"
 
 fresh; mkdir -p /opt/controlclaw/rust/0.9.0 && touch /opt/controlclaw/rust/0.9.0/vm-agent
@@ -104,7 +131,7 @@ for t in yaml.safe_load(open("/work/roles/controlclaw/tasks/vm-agent.yml")):
 PY
 (cd /work && ansible localhost -c local -m ansible.builtin.copy \
   -a "dest=/tmp/agent-unit content={{ lookup('template', '/tmp/agent-unit.j2') }}" \
-  -e '{"cc_rust_dir": "/opt/controlclaw/rust/1.0.0", "box_role": "openclaw", "controlclaw_user": "controlclaw", "controlclaw_home": "/home/controlclaw", "openclaw_gateway_port": 18789}' > /tmp/render.log 2>&1)
+  -e '{"cc_rust_dir": "/opt/controlclaw/rust/1.0.0", "box_role": "openclaw", "controlclaw_user": "controlclaw", "controlclaw_home": "/home/controlclaw", "openclaw_gateway_port": 18789, "vm_agent_port": 3102, "vm_agent_legacy_port": 3100}' > /tmp/render.log 2>&1)
 grep -qx 'ExecStart=/opt/controlclaw/rust/1.0.0/vm-agent' /tmp/agent-unit && ! grep -q 'OnFailure\|StartLimit\|RestartMode\|node' /tmp/agent-unit \
   && grep -qx 'Restart=always' /tmp/agent-unit \
   && pass "the unit: the release's binary, no OnFailure, no start limit" \
