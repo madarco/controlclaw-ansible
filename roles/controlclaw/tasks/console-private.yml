@@ -85,11 +85,11 @@
   ansible.builtin.command: update-ca-certificates
   when: cc_console_private | bool and cc_console_ca_store is changed
 
-- name: The console's pages CA, for the firewall's calls to its agents by name
+- name: The console's pages CA (the firewall's calls to its agents by name, an agent's check of its own)
   ansible.builtin.copy:
     dest: /etc/controlclaw/console-pages-ca.pem
     content: "{{ cc_console_pages_ca | trim }}\n"
     owner: root
     group: root
     mode: '0644'
-  when: cc_console_private | bool and box_role == 'mitm' and cc_console_pages_ca | default('') | trim | length > 0
+  when: cc_console_private | bool and cc_console_pages_ca | default('') | trim | length > 0

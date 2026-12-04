@@ -56,7 +56,7 @@ else fail "noVNC is framed by the console the owner opens"; grep -n "frame-ances
 
 # An update: no PEM in the vars (cc-reprovision rebuilds them from update.conf); the files kept.
 if play -e '{"box_role":"openclaw","cc_console_relay_ip":"172.30.17.253","cc_console_browser_origin":"http://localhost:3000"}' \
-  && grep -q "private=True" /tmp/decided && cmp -s <(printf '%s\n' "$CA") /etc/controlclaw/console-ca.pem; then
+  && grep -q "private=True" /tmp/decided && cmp -s <(printf '%s\n' "$CA") /etc/controlclaw/console-ca.pem && [ -s /etc/controlclaw/console-pages-ca.pem ]; then
   pass "an update keeps the console's CA"
 else fail "an update keeps the console's CA"; tail -20 /tmp/play.log; fi
 
