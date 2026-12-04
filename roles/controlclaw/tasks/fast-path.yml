@@ -80,15 +80,20 @@
         command -v openclaw >/dev/null && echo true || echo false
       }
       image_commit=""
+      image_release=""
       if [ -r /etc/controlclaw/base-image ]; then
         # shellcheck disable=SC1091
         . /etc/controlclaw/base-image 2>/dev/null || true
         image_commit="${ANSIBLE_COMMIT:-}"
+        # The container image's release (controlclaw docker/box-image): the same value as its
+        # org.opencontainers.image.version label, which a container cannot read from inside.
+        image_release="${RELEASE:-}"
       fi
       play_commit="$(git -C {{ playbook_dir | quote }} rev-parse HEAD 2>/dev/null || true)"
       cat <<JSON
       {
         "image_commit": "${image_commit}",
+        "image_release": "${image_release}",
         "play_commit": "${play_commit}",
         "provisioned_before": $(present file:/etc/controlclaw/release.json),
         "carries": {
@@ -152,7 +157,10 @@
 - name: Fast path | say which it is, and why
   ansible.builtin.debug:
     msg: >-
-      {{ 'FAST PATH: booted from an image built from ' ~ cc_image.play_commit[:12] ~
+      {{ 'FAST PATH: booted from ' ~
+         (('the container image of release ' ~ cc_image.image_release ~ ', ')
+          if controlclaw_in_container | bool and cc_image.image_release | default('') | length > 0 else '') ~
+         'an image built from ' ~ cc_image.play_commit[:12] ~
          ', and this box has never finished a provision. Skipping the installs of: ' ~
          (cc_skip | dict2items | selectattr('value') | map(attribute='key') | list | join(', ')) ~
          '. Everything per-box still runs.'

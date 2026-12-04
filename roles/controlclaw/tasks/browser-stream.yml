@@ -178,7 +178,9 @@
 - name: Load Chrome's AppArmor profile
   ansible.builtin.command:
     cmd: apparmor_parser -r -T -W /etc/apparmor.d/google-chrome-stable
-  when: chrome_apparmor is changed and not ci_test
+  # Not in a container: it cannot load a profile into the host's kernel. The setuid sandbox check
+  # below still has to pass.
+  when: chrome_apparmor is changed and not ci_test and not controlclaw_in_container | bool
   changed_when: true
 
 # The second layer is the setuid helper, which needs no namespaces at all and is the fallback

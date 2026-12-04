@@ -21,6 +21,63 @@
 # `*.tailscale.com` only once the org firewall has recorded a join for this box (mitm-proxy/addon.py,
 # TAILSCALE_HOSTS).
 
+# In a container without /dev/net/tun, tailscaled cannot make tailscale0 and exits. Userspace
+# networking needs no device and no privilege: Tailscale SSH and Serve work, and other programs
+# reach the tailnet through tailscaled's proxy rather than as a network
+# (controlclaw docs/plans/docker-provider.md §2.3). A drop-in rather than /etc/default/tailscaled,
+# which is the package's and the owner's. Removed when the box has the device. Before the package,
+# whose install starts tailscaled.
+- name: Tailscale | The tailscaled drop-in folder (container)
+  ansible.builtin.file:
+    path: /etc/systemd/system/tailscaled.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: controlclaw_in_container | bool and not tailscale_tun_device | bool
+
+# The drop-in's ExecStart is the package's own line with the flag added, read from the installed unit,
+# so a package that changes its unit is followed rather than overridden by a stale copy. Before the
+# package is installed (the first run) there is no unit to read, and the line the package has shipped
+# so far is used; the same task runs again after the install (below) and takes the package's.
+- name: Tailscale | Userspace networking in a container without the tun device
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: &tailscale_userspace_dropin |
+      set -eu
+      unit=""
+      for u in /lib/systemd/system/tailscaled.service /usr/lib/systemd/system/tailscaled.service; do
+        if [ -r "$u" ]; then unit=$u; break; fi
+      done
+      line=""
+      [ -z "$unit" ] || line="$(sed -n 's/^ExecStart=//p' "$unit" | tail -n 1)"
+      [ -n "$line" ] || line='/usr/sbin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=${PORT} $FLAGS'
+      case "$line" in *--tun=*) ;; *) line="$line --tun=userspace-networking" ;; esac
+      f=/etc/systemd/system/tailscaled.service.d/controlclaw-userspace.conf
+      want="$(printf '%s\n' '# Managed by Ansible (tailscale-linux.yml): a container with no /dev/net/tun.' \
+        "# The package's own ExecStart, with --tun=userspace-networking." '[Service]' 'ExecStart=' "ExecStart=$line")"
+      if [ "$(cat "$f" 2>/dev/null)" != "$want" ]; then
+        printf '%s\n' "$want" > "$f"
+        chmod 0644 "$f"
+        echo changed
+      fi
+  register: tailscale_userspace
+  changed_when: "'changed' in tailscale_userspace.stdout"
+  when: controlclaw_in_container | bool and not tailscale_tun_device | bool
+
+- name: Tailscale | No userspace drop-in when the container has the tun device
+  ansible.builtin.file:
+    path: /etc/systemd/system/tailscaled.service.d/controlclaw-userspace.conf
+    state: absent
+  register: tailscale_userspace_gone
+  when: controlclaw_in_container | bool and tailscale_tun_device | bool
+
+- name: Tailscale | Reload systemd for the drop-in, and restart a running tailscaled
+  # Restart only a running tailscaled: on a first run the package is not installed yet.
+  ansible.builtin.shell: systemctl daemon-reload && if systemctl is-active --quiet tailscaled; then systemctl restart tailscaled; fi
+  changed_when: true
+  when: tailscale_userspace is changed or tailscale_userspace_gone is changed
+
 # The keyring, the repository and the package are skipped on a first boot from an image built from
 # this commit; tasks/fast-path.yml has checked for both `tailscale` and the cc-tailscale helper.
 # The helper and its sudoers line are rewritten on every boot regardless — they are what the
@@ -53,6 +110,20 @@
     lock_timeout: 300
   register: tailscale_pkg
   when: not cc_skip.tailscale | default(false) | bool
+
+# Again after the package, from its own unit (the task above explains why).
+- name: Tailscale | Userspace networking from the installed package's unit (container)
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: *tailscale_userspace_dropin
+  register: tailscale_userspace_pkg
+  changed_when: "'changed' in tailscale_userspace_pkg.stdout"
+  when: controlclaw_in_container | bool and not tailscale_tun_device | bool
+
+- name: Tailscale | Reload systemd for it, and restart a running tailscaled (container)
+  ansible.builtin.shell: systemctl daemon-reload && if systemctl is-active --quiet tailscaled; then systemctl restart tailscaled; fi
+  changed_when: true
+  when: tailscale_userspace_pkg is changed
 
 # The Debian package enables and starts tailscaled on install. Undo that only on the run that
 # installed it, so a box whose owner has already joined keeps its running daemon on every update.

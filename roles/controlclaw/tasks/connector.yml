@@ -9,6 +9,19 @@
 # runtime. Its keys are generated on the box behind an existence guard, like the box key and the
 # CA: a re-provision must never regenerate them, or every stored credential is lost.
 
+# In a container the runtime runs as an account of its own (below), as the standalone firewall image
+# runs it: the box's other processes are all root's, and ProtectProc=invisible hides only another
+# account's. Its data folder is that account's. On a VM it is root's, for the Docker container, and the
+# task is v1.56.0's.
+- name: Create the connector's account (container)
+  ansible.builtin.user:
+    name: cc-connector
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    home: /nonexistent
+  when: controlclaw_in_container | bool
+
 - name: Create the connector data directory
   ansible.builtin.file:
     path: /opt/controlclaw/connector
@@ -16,6 +29,36 @@
     owner: root
     group: root
     mode: "0700"
+  when: not controlclaw_in_container | bool
+
+# The folder itself only, and never through a link: the runtime can write in it.
+- name: Create the connector data directory (container)
+  ansible.builtin.file:
+    path: /opt/controlclaw/connector
+    state: directory
+    owner: cc-connector
+    group: cc-connector
+    mode: "0700"
+    follow: false
+  when: controlclaw_in_container | bool
+
+# What the runtime wrote while it still ran as root (a box from before its account) becomes its
+# account's, once. The runtime can write links here, so nothing is followed: chown -R and chmod -R do
+# not go through a link they meet, and -h changes the link itself. The account can only make files of
+# its own, so after this once nothing matches and nothing runs.
+- name: Give the connector's account the data it wrote as root (container, once)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      d=/opt/controlclaw/connector
+      [ -n "$(find "$d" -mindepth 1 ! -user cc-connector -print -quit)" ] || exit 0
+      chown -R -P -h cc-connector:cc-connector "$d"
+      chmod -R u=rwX,go= "$d"
+      echo changed
+    executable: /bin/bash
+  register: connector_data_owner
+  changed_when: "'changed' in connector_data_owner.stdout"
+  when: controlclaw_in_container | bool
 
 # Three secrets, none of which ever leaves the box. The runtime token exists only so that
 # `/v1` and `/mcp` require *some* bearer: without any runtime authentication configured the
@@ -41,6 +84,9 @@
     group: root
     mode: "0600"
 
+# On a VM the runtime is a Docker container. In a container box it is the same pinned image's files,
+# run by systemd from their own root folder (below), so a firewall container needs no Docker and no
+# --privileged, as the standalone firewall image runs it.
 - name: Pull the pinned connector image
   ansible.builtin.command:
     cmd: docker pull {{ connector_image }}@{{ connector_image_digest }}
@@ -49,6 +95,7 @@
   retries: 3
   delay: 10
   until: connector_pull.rc == 0
+  when: not controlclaw_in_container | bool
 
 # `--network host` so the runtime's `HOST=127.0.0.1` is the box's own loopback (what the
 # mitm-agent dials) and its provider calls leave through the box's normal egress. The image runs
@@ -90,6 +137,154 @@
       [Install]
       WantedBy=multi-user.target
   notify: restart controlclaw-connector
+  when: not controlclaw_in_container | bool
+
+# In a container: the pinned image unpacked as a root folder (cc-oci-unpack checks every byte against
+# the digest), and a unit that runs its entrypoint there. Host networking as with `--network host`:
+# HOST=127.0.0.1 is the box's loopback, which the mitm-agent dials, and provider calls leave through
+# the box's egress. The data folder is the same /opt/controlclaw/connector, the cc-connector account's
+# and 0700. The memory cap is the unit's own, since the runtime is in its cgroup now.
+- name: Install cc-oci-unpack (container)
+  ansible.builtin.copy:
+    src: cc-oci-unpack
+    dest: /usr/local/lib/controlclaw/cc-oci-unpack
+    owner: root
+    group: root
+    mode: "0755"
+  when: controlclaw_in_container | bool
+
+# --expect: the unit below spells out what `docker run` took from the image's config. A new digest
+# whose entrypoint, folder, user or environment differ is refused before any layer is fetched, with
+# the running tree still current, rather than restart-looping on container firewalls while VM
+# firewalls run fine.
+- name: Unpack the pinned connector image (container)
+  ansible.builtin.command:
+    argv:
+      - /usr/local/lib/controlclaw/cc-oci-unpack
+      - "{{ connector_image }}"
+      - "{{ connector_image_digest }}"
+      - /opt/controlclaw/connector-image
+      - --expect
+      - >-
+        {"Entrypoint": ["/usr/local/bin/open-connector"], "Cmd": ["serve"], "WorkingDir": "/app",
+        "User": ["", "root", "0"],
+        "EnvNames": ["PATH", "NODE_ENV", "NODE_VERSION", "YARN_VERSION", "PORT", "HOST", "OOMOL_CONNECT_DATA_DIR"],
+        "EnvRequired": ["NODE_ENV=production"]}
+  register: connector_unpack
+  changed_when: connector_unpack.stdout.startswith('unpacked')
+  retries: 3
+  delay: 10
+  until: connector_unpack.rc == 0
+  notify: restart controlclaw-connector
+  when: controlclaw_in_container | bool
+
+# systemd does not take a RootDirectory= through a link: the unit names the tree `current` points at.
+# A new digest is a new tree and so a new unit, which restarts the runtime into it.
+- name: The connector's current tree (container)
+  ansible.builtin.stat:
+    path: /opt/controlclaw/connector-image/current
+  register: connector_tree
+  when: controlclaw_in_container | bool
+
+# Before each start of the runtime, the restarts after a crash too, its tree is checked against the
+# record made when it was unpacked: a tree changed since is refused, and the role's next run unpacks it
+# again. A unit of its own, unsandboxed, that the runtime requires: an ExecStartPre= would run inside
+# the runtime's RootDirectory=, which a `+` does not lift.
+- name: Create controlclaw-connector-verify service (container)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/controlclaw-connector-verify.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=ControlClaw: the connector's tree is as unpacked
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/lib/controlclaw/cc-oci-unpack --verify {{ connector_tree.stat.lnk_source }}
+  notify: restart controlclaw-connector
+  when: controlclaw_in_container | bool
+
+# Confined at least as much as the Docker container it replaces (default capabilities, seccomp, its own
+# mount and PID view): its own account, no capabilities at all, the tree read-only with the data folder the one writable
+# path, a seccomp filter, no other processes in /proc, no new namespaces. Each setting was started
+# under the container profile (controlclaw docs/ops/box-image.md). The admin token in connector.env
+# is the mitm-agent's; the runtime gets only its own three variables, as with Docker.
+- name: Create controlclaw-connector service (container, no Docker)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/controlclaw-connector.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=ControlClaw app connector runtime (OpenConnector, loopback only, from its image's files)
+      After=network-online.target controlclaw-connector-verify.service
+      Requires=controlclaw-connector-verify.service
+
+      [Service]
+      Type=simple
+      EnvironmentFile=/etc/controlclaw/connector.env
+      UnsetEnvironment=CONNECTOR_ADMIN_TOKEN
+      User=cc-connector
+      Group=cc-connector
+      Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin NODE_ENV=production
+      Environment=HOST=127.0.0.1 PORT={{ connector_port }} OOMOL_CONNECT_DATA_DIR=/app/data
+      Environment=OOMOL_CONNECT_CATALOG_LAZY_SCHEMAS=true OOMOL_CONNECT_ORIGIN={{ controlclaw_url }}
+      RootDirectory={{ connector_tree.stat.lnk_source }}/rootfs
+      BindPaths=/opt/controlclaw/connector:/app/data
+      BindReadOnlyPaths=/etc/resolv.conf /etc/hosts
+      WorkingDirectory=/app
+      ExecStart=/usr/local/bin/open-connector serve
+      CapabilityBoundingSet=
+      AmbientCapabilities=
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ReadWritePaths=/app/data
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectKernelLogs=yes
+      ProtectControlGroups=yes
+      ProtectClock=yes
+      ProtectHostname=yes
+      ProtectProc=invisible
+      ProcSubset=pid
+      RestrictNamespaces=yes
+      RestrictSUIDSGID=yes
+      RestrictRealtime=yes
+      LockPersonality=yes
+      RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+      SystemCallArchitectures=native
+      SystemCallFilter=@system-service
+      SystemCallErrorNumber=EPERM
+      UMask=0077
+      MemoryMax={{ connector_memory_max | upper }}
+      OOMScoreAdjust=500
+      Restart=always
+      RestartSec=10
+
+      [Install]
+      WantedBy=multi-user.target
+  notify: restart controlclaw-connector
+  when: controlclaw_in_container | bool
+
+# A run cut after the unpack and before the handlers loses the restart, and the next run says
+# "unchanged": the runtime would stay on the old tree. So the tree it runs from is compared with the
+# current one on every run. /proc/<pid>/root cannot be read across its mount namespace; the root
+# mount's line in its mountinfo names the folder it was bound from (relative to that file system,
+# hence only the trees/<name>/rootfs end is compared).
+- name: The tree the running connector was started from (container)
+  ansible.builtin.shell:
+    cmd: |
+      pid="$(systemctl show -p MainPID --value controlclaw-connector)"
+      [ "${pid:-0}" != 0 ] || exit 0
+      awk '$5 == "/" { print $4; exit }' "/proc/$pid/mountinfo" 2>/dev/null || true
+    executable: /bin/bash
+  register: connector_running_root
+  changed_when: >-
+    connector_running_root.stdout | length > 0 and
+    not connector_running_root.stdout.endswith('/trees/' ~ (connector_tree.stat.lnk_source | basename) ~ '/rootfs')
+  notify: restart controlclaw-connector
+  when: controlclaw_in_container | bool
 
 # The gate: only the execution routes, only from the private network (UFW below). 3910 is
 # loopback and needs no rule.
