@@ -286,6 +286,26 @@
 # non-HTTP egress (DB, SSH-git) allowlistable from the dashboard instead of silently firewall-
 # blocked, and centralizes the decision (+ logging) at the proxy. The Hetzner firewall (egress only
 # to the mitm IP) remains the enforcement backstop; redsocks only ever connects to the mitm IP.
+#
+# In a container the private subnet is a Docker network, and its gateway address is the Docker host
+# itself (sshd, a published console port, a Docker TCP socket: anything listening on 0.0.0.0). So
+# there a filter chain lets new connections into the subnet go only to the firewall, TCP and UDP
+# alike; replies to connections that came in (the front proxy at .254) still go out. The other
+# agents are refused too: on Docker they have no reason to talk to each other directly. The network
+# is read from the container's own address on the interface that reaches the firewall: the console
+# gives an agent no mitm_private_subnet, so there it is the Hetzner default.
+- name: The agents' network, as this container sees it (container)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      dev="$(ip -o -4 route get {{ mitm_box_private_ip }} | sed -n 's/.* dev \([^ ]*\).*/\1/p')"
+      ip -o -4 addr show dev "$dev" | awk '{print $4; exit}' \
+        | python3 -I -c 'import ipaddress, sys; print(ipaddress.ip_interface(sys.stdin.read().strip()).network)'
+    executable: /bin/bash
+  register: container_agents_net
+  changed_when: false
+  when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0 and controlclaw_in_container | bool
+
 - name: Stage the transparent-redirect nftables ruleset
   ansible.builtin.copy:
     dest: /etc/controlclaw/egress/redirect.nft
@@ -301,7 +321,15 @@
           ip daddr 127.0.0.0/8 return
           ip daddr {{ mitm_private_subnet }} return
           meta l4proto tcp redirect to :12345
-        }
+        }{% if controlclaw_in_container | bool %}
+
+        chain filter_output {
+          type filter hook output priority 0; policy accept;
+          ct state established,related accept
+          ip daddr {{ mitm_box_private_ip }} accept
+          ip daddr {{ container_agents_net.stdout }} drop
+        }{% endif %}
+
       }
   when: mitm_box_private_ip is defined and mitm_box_private_ip | length > 0
 
@@ -309,6 +337,7 @@
 # that is not the firewall, loopback or the private subnet is refused at once, so a box that lost
 # its route out fails in milliseconds and says so, instead of sending traffic direct to be dropped
 # by the cc-egress Hetzner firewall — which is what made every model call hang for 120 s.
+# In a container the private subnet is refused here too, but for the firewall (see the redirect).
 #
 # Three details are the whole design:
 #
@@ -343,8 +372,12 @@
           ct state established,related accept
           ip daddr {{ mitm_box_private_ip }} accept
           ip daddr 127.0.0.0/8 accept
-          meta skuid 0 ip daddr 169.254.0.0/16 accept
-          ip daddr {{ mitm_private_subnet }} accept
+          meta skuid 0 ip daddr 169.254.0.0/16 accept{% if controlclaw_in_container | bool %}
+
+          ip daddr {{ container_agents_net.stdout }} drop{% else %}
+
+          ip daddr {{ mitm_private_subnet }} accept{% endif %}
+
           meta l4proto tcp reject with tcp reset
         }
       }
