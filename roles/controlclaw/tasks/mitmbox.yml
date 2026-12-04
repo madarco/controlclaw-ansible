@@ -155,8 +155,12 @@
 # --- A container firewall routes nothing, by its own rule. Docker usually gives a container
 #     ip_forward=1 from the host, and the agents' default route points at this box (cc-enable-egress
 #     in a container), so without a rule here only UFW's `routed: deny` would stand between them and
-#     the outside network. This drop is in the forward hook, ahead of anything else, and does not rest
-#     on UFW: a boot unit loads it before the network, on every start. ---
+#     the outside network. This chain is in the forward hook, ahead of anything else, and does not rest
+#     on UFW: a boot unit loads it before the network, on every start. Its policy is drop, so a packet
+#     with a forged source or over IPv6 is dropped too, not only the agents' subnet. With Docker inside
+#     (controlclaw_uses_docker) Docker's own bridges still forward; the agents' network is never one.
+#     The proxy and the firewall agent require the unit: a firewall whose drop did not load stays down
+#     and shows as down, instead of resting on UFW without a word. ---
 - name: Container firewall | the forward drop for the agents' network
   ansible.builtin.copy:
     dest: /etc/controlclaw/noforward.nft
@@ -169,9 +173,13 @@
       delete table inet controlclaw_noforward
       table inet controlclaw_noforward {
         chain forward {
-          type filter hook forward priority -10; policy accept;
+          type filter hook forward priority -10; policy drop;{% if controlclaw_uses_docker | bool %}
+
           ip saddr {{ mitm_private_subnet }} drop
           ip daddr {{ mitm_private_subnet }} drop
+          iifname { "docker0", "br-*" } accept
+          oifname { "docker0", "br-*" } accept{% endif %}
+
         }
       }
   register: noforward_rules
@@ -199,6 +207,33 @@
       [Install]
       WantedBy=multi-user.target
   register: noforward_unit
+  when: not ci_test and controlclaw_in_container | bool
+
+- name: Container firewall | drop-in folders of the proxy and the firewall agent
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - controlclaw-mitmproxy
+    - controlclaw-mitm-agent
+  when: not ci_test and controlclaw_in_container | bool
+
+- name: Container firewall | the proxy and the firewall agent need the drop loaded
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.service.d/noforward.conf"
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Unit]
+      Requires=cc-noforward.service
+      After=cc-noforward.service
+  loop:
+    - controlclaw-mitmproxy
+    - controlclaw-mitm-agent
   when: not ci_test and controlclaw_in_container | bool
 
 - name: Container firewall | load it now
