@@ -122,6 +122,14 @@ class NothingLeavesTheRoot(Base):
         self.apply(layer(('lnk', 'sym', str(self.outside))))
         self.refused(layer(('h', 'hard', 'lnk/a')))
 
+    def test_a_whiteout_with_no_name_is_refused(self):
+        self.apply(layer(('app', 'dir', None), ('app/x', 'file', 'one')))
+        with self.assertRaises(oci.Refused):
+            self.apply(layer(('app/.wh.', 'file', None)))
+        with self.assertRaises(oci.Refused):
+            self.apply(layer(('.wh.', 'file', None)))
+        self.assertEqual((self.root / 'app/x').read_text(), 'one')
+
     def test_a_device_file_is_refused(self):
         with self.assertRaises(oci.Refused):
             self.apply(layer(('dev/null', 'chr', None)))
@@ -235,6 +243,45 @@ class SwapAndVerify(unittest.TestCase):
         with self.assertRaises(oci.Refused):
             oci.verify(str(self.dest))
 
+    def test_a_damaged_tree_of_the_same_digest_is_unpacked_again(self):
+        self.unpack(DIGEST)
+        damaged = os.path.realpath(self.dest / 'current')
+        (self.dest / 'current/rootfs/app/x').write_text('damaged')
+        fetched = []
+        def fetch(ref, digest):
+            fetched.append(digest)
+            return self.fetch(CONF, (('app/x', 'one'),))(ref, digest)
+        out = io.StringIO()
+        from contextlib import redirect_stdout, redirect_stderr
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            oci.unpack('registry.invalid/img', DIGEST, str(self.dest), expect=EXPECT, fetch=fetch)
+        self.assertEqual(fetched, [DIGEST])
+        self.assertTrue(out.getvalue().startswith('unpacked'))
+        self.assertNotEqual(os.path.realpath(self.dest / 'current'), damaged)
+        self.assertEqual((self.dest / 'current/rootfs/app/x').read_text(), 'one')
+        oci.verify(str(self.dest))
+        # The damaged tree is the one it replaced: kept until the next unpack, as any other.
+        self.assertTrue(Path(damaged).exists())
+        # And now it is unchanged again.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            oci.unpack('registry.invalid/img', DIGEST, str(self.dest), expect=EXPECT, fetch=lambda *a: self.fail('fetched'))
+        self.assertEqual(out.getvalue().strip(), 'unchanged')
+
+    def test_the_first_layout_stays_until_a_new_tree_is_current(self):
+        self.dest.mkdir()
+        (self.dest / 'rootfs/app').mkdir(parents=True)
+        (self.dest / 'rootfs/app/x').write_text('old')
+        (self.dest / 'digest').write_text(DIGEST + '\n')
+        def broken(ref, digest):
+            raise OSError('registry down')
+        with self.assertRaises(OSError):
+            oci.unpack('registry.invalid/img', DIGEST2, str(self.dest), expect=EXPECT, fetch=broken)
+        self.assertEqual((self.dest / 'rootfs/app/x').read_text(), 'old')
+        self.unpack(DIGEST2)
+        self.assertFalse((self.dest / 'rootfs').exists())
+        self.assertFalse((self.dest / 'digest').exists())
+
     def test_verify_takes_a_tree_by_its_own_path(self):
         # The unit names the tree (systemd does not take a RootDirectory= through a link).
         self.unpack(DIGEST)
@@ -243,6 +290,24 @@ class SwapAndVerify(unittest.TestCase):
         Path(tree, 'rootfs/app/x').unlink()
         with self.assertRaises(oci.Refused):
             oci.verify(tree)
+
+
+class TheTokenRealm(unittest.TestCase):
+    def challenge(self, header):
+        import urllib.error
+        from unittest import mock
+        err = urllib.error.HTTPError('https://r.invalid/v2/', 401, 'no', {'WWW-Authenticate': header}, None)
+        with mock.patch.object(oci.urllib.request, 'urlopen', side_effect=[err]):
+            return oci.token_for('r.invalid', 'img')
+
+    def test_a_realm_that_is_not_https_is_refused(self):
+        for realm in ('http://r.invalid/token', 'file:///etc/passwd', 'ftp://r.invalid/t'):
+            with self.assertRaises(oci.Refused):
+                self.challenge(f'Bearer realm="{realm}",service="r.invalid"')
+
+    def test_a_login_other_than_bearer_is_refused(self):
+        with self.assertRaises(oci.Refused):
+            self.challenge('Basic realm="r"')
 
 
 if __name__ == '__main__':

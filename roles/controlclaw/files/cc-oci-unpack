@@ -6,8 +6,8 @@
 #       fetch and unpack; print "unchanged" or "unpacked <manifest digest>"
 #   cc-oci-unpack --verify <tree>
 #       exit 0 only when the tree's files (<tree>/rootfs) are exactly what was unpacked, or <dest> for
-#       its current tree (the unit's ExecStartPre: a tree changed since is refused, and the role's next
-#       run unpacks it again)
+#       its current tree (the verify unit before each start: a tree changed since is refused). An unpack
+#       of the same digest checks the current tree the same way and unpacks it again when it differs.
 #
 # Every byte is checked against the digest: the index or manifest by its digest, then the config and
 # each layer by the digests that manifest names. --expect is checked against the image's config
@@ -60,6 +60,8 @@ def token_for(registry, name):
     m = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
     if not challenge.lower().startswith("bearer") or not m.get("realm"):
         raise Refused(f"{registry} asks for a login this script does not do: {challenge!r}")
+    if not m["realm"].lower().startswith("https://"):
+        raise Refused(f"{registry} names a token realm that is not https: {m['realm']!r}")
     url = f"{m['realm']}?service={m.get('service', registry)}&scope=repository:{name}:pull"
     return json.load(urllib.request.urlopen(url, timeout=60))["token"]
 
@@ -163,6 +165,8 @@ def apply_layer(path, root):
                         remove(os.path.join(d, e))
                 continue
             if leaf.startswith(".wh."):
+                if leaf == ".wh.":
+                    raise Refused(f"whiteout with no name {m.name!r}")
                 remove(inside(root, os.path.join(root, base, leaf[4:])))
                 continue
             if m.ischr() or m.isblk():
@@ -216,7 +220,7 @@ def made_by_systemd(rel, want):
     return rel not in want and any(rel == m or rel.startswith(m + "/") for m in MOUNT_POINTS)
 
 
-def verify(dest):
+def verify(dest, quiet=False):
     cur = dest if os.path.isfile(os.path.join(dest, "tree.json")) else os.path.join(dest, "current")
     try:
         with open(os.path.join(cur, "tree.json")) as f:
@@ -227,7 +231,8 @@ def verify(dest):
     if have != want:
         changed = sorted(set(have) ^ set(want)) + sorted(k for k in set(have) & set(want) if have[k] != want[k])
         raise Refused(f"the tree in {cur} is not what was unpacked ({len(changed)} differ, e.g. {changed[:3]})")
-    print("the tree is as unpacked")
+    if not quiet:
+        print("the tree is as unpacked")
 
 
 # --- unpack -------------------------------------------------------------------------------------
@@ -238,13 +243,6 @@ def unpack(ref, digest, dest, expect=None, fetch=None):
     trees = os.path.join(dest, "trees")
     cur = os.path.join(dest, "current")
     os.makedirs(trees, mode=0o700, exist_ok=True)
-    # The first layout (rootfs, image.json and digest straight under <dest>) goes.
-    for e in ("rootfs", "image.json", "digest", ".old"):
-        p = os.path.join(dest, e)
-        if os.path.isdir(p) and not os.path.islink(p):
-            shutil.rmtree(p, ignore_errors=True)
-        elif os.path.lexists(p):
-            os.unlink(p)
     # What a run that was cut short left: never-finished trees and stray links.
     for e in os.listdir(trees):
         if e.startswith(".new-"):
@@ -258,8 +256,16 @@ def unpack(ref, digest, dest, expect=None, fetch=None):
         if same:
             with open(os.path.join(cur, "image.json")) as f:
                 check_expect(json.load(f), expect)
-            print("unchanged")
-            return
+            # The same digest, but a tree that is no longer what was unpacked (a damaged disk, a cut
+            # write) is unpacked again, or the verify unit would keep the runtime down until the pin
+            # changes.
+            try:
+                verify(dest, quiet=True)
+                drop_first_layout(dest)
+                print("unchanged")
+                return
+            except Refused as e:
+                print(f"cc-oci-unpack: {e}; unpacking it again", file=sys.stderr)
     except OSError:
         pass
     conf, layers, manifest_digest = (fetch or registry_fetch)(ref, digest)
@@ -280,9 +286,12 @@ def unpack(ref, digest, dest, expect=None, fetch=None):
             f.write(digest + "\n")
         with open(os.path.join(work, "tree.json"), "w") as f:
             json.dump(tree_record(root), f)
+        # A damaged tree of the same digest is current under that name: the new one takes another.
         final = os.path.join(trees, digest[7:19])
-        if os.path.realpath(cur) == os.path.realpath(final):
-            raise Refused(f"{final} is current but its digest file does not match")
+        n = 1
+        while os.path.lexists(final) and os.path.realpath(cur) == os.path.realpath(final):
+            final = os.path.join(trees, f"{digest[7:19]}.{n}")
+            n += 1
         shutil.rmtree(final, ignore_errors=True)
         os.rename(work, final)
     except BaseException:
@@ -291,8 +300,9 @@ def unpack(ref, digest, dest, expect=None, fetch=None):
     # The swap: one rename of a link. A run cut before it leaves the old tree current.
     before = os.path.realpath(cur) if os.path.lexists(cur) else None
     link = os.path.join(dest, f".current-{os.getpid()}")
-    os.symlink(os.path.join("trees", digest[7:19]), link)
+    os.symlink(os.path.join("trees", os.path.basename(final)), link)
     os.replace(link, cur)
+    drop_first_layout(dest)
     # Kept: the tree now current and the one it replaced (a process may still run from it).
     keep = {os.path.realpath(cur), before}
     for e in os.listdir(trees):
@@ -300,6 +310,19 @@ def unpack(ref, digest, dest, expect=None, fetch=None):
         if os.path.realpath(p) not in keep:
             shutil.rmtree(p, ignore_errors=True)
     print(f"unpacked {manifest_digest}")
+
+
+def drop_first_layout(dest):
+    """The first layout (rootfs, image.json and digest straight under <dest>, from an earlier test head)
+    goes, but only once a tree of the new layout is current: a failed fetch leaves it in place."""
+    if not os.path.isfile(os.path.join(dest, "current", "tree.json")):
+        return
+    for e in ("rootfs", "image.json", "digest", ".old"):
+        p = os.path.join(dest, e)
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p, ignore_errors=True)
+        elif os.path.lexists(p):
+            os.unlink(p)
 
 
 def registry_fetch(ref, digest):
