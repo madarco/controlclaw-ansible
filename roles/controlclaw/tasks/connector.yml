@@ -11,7 +11,8 @@
 
 # In a container the runtime runs as an account of its own (below), as the standalone firewall image
 # runs it: the box's other processes are all root's, and ProtectProc=invisible hides only another
-# account's. Its data folder is that account's. On a VM it is root's, for the Docker container.
+# account's. Its data folder is that account's. On a VM it is root's, for the Docker container, and the
+# task is v1.56.0's.
 - name: Create the connector's account (container)
   ansible.builtin.user:
     name: cc-connector
@@ -25,12 +26,39 @@
   ansible.builtin.file:
     path: /opt/controlclaw/connector
     state: directory
-    owner: "{{ 'cc-connector' if controlclaw_in_container | bool else 'root' }}"
-    group: "{{ 'cc-connector' if controlclaw_in_container | bool else 'root' }}"
-    # In a container, also what the runtime wrote while it ran as root (a box from before its account);
-    # files keep no executable bit.
-    mode: "{{ 'u=rwX,go=' if controlclaw_in_container | bool else '0700' }}"
-    recurse: "{{ controlclaw_in_container | bool }}"
+    owner: root
+    group: root
+    mode: "0700"
+  when: not controlclaw_in_container | bool
+
+# The folder itself only, and never through a link: the runtime can write in it.
+- name: Create the connector data directory (container)
+  ansible.builtin.file:
+    path: /opt/controlclaw/connector
+    state: directory
+    owner: cc-connector
+    group: cc-connector
+    mode: "0700"
+    follow: false
+  when: controlclaw_in_container | bool
+
+# What the runtime wrote while it still ran as root (a box from before its account) becomes its
+# account's, once. The runtime can write links here, so nothing is followed: chown -R and chmod -R do
+# not go through a link they meet, and -h changes the link itself. The account can only make files of
+# its own, so after this once nothing matches and nothing runs.
+- name: Give the connector's account the data it wrote as root (container, once)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      d=/opt/controlclaw/connector
+      [ -n "$(find "$d" -mindepth 1 ! -user cc-connector -print -quit)" ] || exit 0
+      chown -R -P -h cc-connector:cc-connector "$d"
+      chmod -R u=rwX,go= "$d"
+      echo changed
+    executable: /bin/bash
+  register: connector_data_owner
+  changed_when: "'changed' in connector_data_owner.stdout"
+  when: controlclaw_in_container | bool
 
 # Three secrets, none of which ever leaves the box. The runtime token exists only so that
 # `/v1` and `/mcp` require *some* bearer: without any runtime authentication configured the
@@ -114,8 +142,8 @@
 # In a container: the pinned image unpacked as a root folder (cc-oci-unpack checks every byte against
 # the digest), and a unit that runs its entrypoint there. Host networking as with `--network host`:
 # HOST=127.0.0.1 is the box's loopback, which the mitm-agent dials, and provider calls leave through
-# the box's egress. The data folder is the same /opt/controlclaw/connector, root's and 0700. The
-# memory cap is the unit's own, since the runtime is in its cgroup now.
+# the box's egress. The data folder is the same /opt/controlclaw/connector, the cc-connector account's
+# and 0700. The memory cap is the unit's own, since the runtime is in its cgroup now.
 - name: Install cc-oci-unpack (container)
   ansible.builtin.copy:
     src: cc-oci-unpack
@@ -236,6 +264,25 @@
 
       [Install]
       WantedBy=multi-user.target
+  notify: restart controlclaw-connector
+  when: controlclaw_in_container | bool
+
+# A run cut after the unpack and before the handlers loses the restart, and the next run says
+# "unchanged": the runtime would stay on the old tree. So the tree it runs from is compared with the
+# current one on every run. /proc/<pid>/root cannot be read across its mount namespace; the root
+# mount's line in its mountinfo names the folder it was bound from (relative to that file system,
+# hence only the trees/<name>/rootfs end is compared).
+- name: The tree the running connector was started from (container)
+  ansible.builtin.shell:
+    cmd: |
+      pid="$(systemctl show -p MainPID --value controlclaw-connector)"
+      [ "${pid:-0}" != 0 ] || exit 0
+      awk '$5 == "/" { print $4; exit }' "/proc/$pid/mountinfo" 2>/dev/null || true
+    executable: /bin/bash
+  register: connector_running_root
+  changed_when: >-
+    connector_running_root.stdout | length > 0 and
+    not connector_running_root.stdout.endswith('/trees/' ~ (connector_tree.stat.lnk_source | basename) ~ '/rootfs')
   notify: restart controlclaw-connector
   when: controlclaw_in_container | bool
 
