@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Check one of the console's CAs (tasks/console-private.yml) and print the checked certificate.
+
+    cc-console-ca-check callback|pages < ca.pem > ca.der
+
+Reads one PEM certificate on stdin. Exits 0 and writes its DER on stdout only when it is exactly one
+CERTIFICATE block, nothing before or after it, and the certificate's extensions hold:
+  - one basicConstraints, critical, CA:TRUE;
+  - one nameConstraints, critical, whose value is byte for byte the one the console makes: the one
+    permitted DNS name (console.controlclaw.internal, or localhost) and every IPv4 and IPv6 address
+    excluded;
+  - no extension twice.
+The DER is read here field by field, never openssl's printed text: a name with newlines in it or a
+second certificate inside it is a different byte string and is refused. The role pipes the DER to
+`openssl x509 -inform DER -out`, so the file is written by openssl from the bytes checked here.
+Anything else exits 1 with the reason on stderr and prints nothing.
+"""
+import base64
+import sys
+
+NAMES = {"callback": "console.controlclaw.internal", "pages": "localhost"}
+BASIC_CONSTRAINTS = bytes.fromhex("0603551d13")
+NAME_CONSTRAINTS = bytes.fromhex("0603551d1e")
+
+
+class Refused(Exception):
+    pass
+
+
+def tlv(b, i):
+    """The tag, the content and the end of the DER element at i (definite, minimal lengths only)."""
+    if i + 2 > len(b):
+        raise Refused("the certificate is cut short")
+    tag, n = b[i], b[i + 1]
+    if tag & 0x1F == 0x1F:
+        raise Refused("a tag of the long form")
+    i += 2
+    if n & 0x80:
+        k = n & 0x7F
+        if not 1 <= k <= 4 or i + k > len(b) or b[i] == 0:
+            raise Refused("a length that is not DER")
+        n = int.from_bytes(b[i:i + k], "big")
+        if n < 0x80:
+            raise Refused("a length that is not DER")
+        i += k
+    end = i + n
+    if end > len(b):
+        raise Refused("the certificate is cut short")
+    return tag, b[i:end], end
+
+
+def elements(b):
+    """Every element of a constructed value, which they must fill exactly."""
+    out, i = [], 0
+    while i < len(b):
+        tag, content, end = tlv(b, i)
+        out.append((tag, content, b[i:end]))
+        i = end
+    return out
+
+
+def enc(tag, content):
+    n = len(content)
+    head = bytes([n]) if n < 0x80 else bytes([0x80 | ((n.bit_length() + 7) // 8)]) + n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([tag]) + head + content
+
+
+def expected_name_constraints(name):
+    """NameConstraints { permitted: dNSName name; excluded: 0.0.0.0/0, ::/0 }, in DER."""
+    permitted = enc(0xA0, enc(0x30, enc(0x82, name.encode("ascii"))))
+    excluded = enc(0xA1, enc(0x30, enc(0x87, bytes(8))) + enc(0x30, enc(0x87, bytes(32))))
+    return enc(0x30, permitted + excluded)
+
+
+def pem_der(text):
+    try:
+        s = text.decode("ascii").strip()
+    except UnicodeDecodeError:
+        raise Refused("it is not plain text")
+    begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+    if s.count("-----BEGIN ") != 1 or s.count("-----END ") != 1:
+        raise Refused("it must be exactly one PEM block")
+    if not s.startswith(begin + "\n") and not s.startswith(begin + "\r\n"):
+        raise Refused("it must start with " + begin)
+    if not s.endswith("\n" + end):
+        raise Refused("it must end with " + end)
+    body = "".join(s[len(begin):-len(end)].split())
+    try:
+        return base64.b64decode(body, validate=True)
+    except ValueError:
+        raise Refused("its base64 is not valid")
+
+
+def check(der, kind):
+    tag, cert, end = tlv(der, 0)
+    if tag != 0x30 or end != len(der):
+        raise Refused("it is not one certificate, or bytes follow it")
+    parts = elements(cert)
+    if [t for t, _, _ in parts] != [0x30, 0x30, 0x03]:
+        raise Refused("it is not a certificate")
+    tbs = elements(parts[0][1])
+    if not tbs or tbs[-1][0] != 0xA3:
+        raise Refused("it has no extensions")
+    if sum(1 for t, _, _ in tbs if t == 0xA3) != 1:
+        raise Refused("it has its extensions twice")
+    wrapped = elements(tbs[-1][1])
+    if len(wrapped) != 1 or wrapped[0][0] != 0x30:
+        raise Refused("its extensions are not one list")
+    seen = {}
+    for t, ext, _ in elements(wrapped[0][1]):
+        if t != 0x30:
+            raise Refused("an extension that is not a sequence")
+        fields = elements(ext)
+        if len(fields) not in (2, 3) or fields[0][0] != 0x06 or fields[-1][0] != 0x04:
+            raise Refused("an extension of another shape")
+        critical = False
+        if len(fields) == 3:
+            if fields[1][2] != b"\x01\x01\xff":  # DER: FALSE is never written, TRUE is 0xff
+                raise Refused("an extension's critical flag is not DER")
+            critical = True
+        oid = fields[0][2]
+        if oid in seen:
+            raise Refused("an extension is there twice")
+        seen[oid] = (critical, fields[-1][1])
+    bc = seen.get(BASIC_CONSTRAINTS)
+    if not bc or not bc[0]:
+        raise Refused("it has no critical basic constraints")
+    bc_fields = elements(bc[1])
+    if len(bc_fields) != 1 or bc_fields[0][0] != 0x30:
+        raise Refused("its basic constraints are not one sequence")
+    inner = elements(bc_fields[0][1])
+    if not inner or inner[0][2] != b"\x01\x01\xff" or len(inner) > 2 or (len(inner) == 2 and inner[1][0] != 0x02):
+        raise Refused("it is not a CA")
+    nc = seen.get(NAME_CONSTRAINTS)
+    if not nc or not nc[0]:
+        raise Refused("it has no critical name constraint")
+    if nc[1] != expected_name_constraints(NAMES[kind]):
+        raise Refused(f"its name constraint is not {NAMES[kind]} alone with every IP address excluded")
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in NAMES:
+        print("usage: cc-console-ca-check callback|pages < ca.pem", file=sys.stderr)
+        return 2
+    kind = sys.argv[1]
+    try:
+        der = pem_der(sys.stdin.buffer.read())
+        check(der, kind)
+    except Refused as e:
+        print(
+            f"The console's {kind} CA is refused: {e}. It must be one CA certificate whose critical name"
+            f" constraint permits {NAMES[kind]} (and the names under it) alone and excludes every IP"
+            " address. Nothing of it is written.",
+            file=sys.stderr,
+        )
+        return 1
+    sys.stdout.buffer.write(der)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
