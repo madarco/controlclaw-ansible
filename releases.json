@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.59.0",
+    "date": "2026-12-05",
+    "changes": [
+      "A console you host yourself can be opened from your other devices over Tailscale, and asks to trust its certificate authority.",
+      "On a console you host yourself, its own Docker firewall applies changes without confirmation codes.",
+      "Agents in Docker no longer show a false 'Disk may be locked' warning."
+    ]
+  },
+  {
     "version": "1.58.0",
     "date": "2026-12-05",
     "changes": [
