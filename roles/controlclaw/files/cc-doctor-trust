@@ -4,6 +4,7 @@ import base64
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import ssl
@@ -19,6 +20,12 @@ ROOT_VARS = Path('/root/cc-ansible-vars.json')
 PIN = Path('/etc/controlclaw/doctor-mitm-pin.pem')
 SOURCE = Path('/etc/controlclaw/doctor-firewall-ip')
 PRIVATE = Path('/opt/controlclaw/keys/vm_private_key.pem')
+SYSTEM_STORE = '/etc/ssl/certs/ca-certificates.crt'
+# A console with nothing public (the box container image only): its callback name and the CA the
+# role wrote by name, checked to sign for that name alone and kept out of the system's store.
+MARKER = Path('/etc/controlclaw/base-image')
+CONSOLE_CA = Path('/etc/controlclaw/console-ca.pem')
+PRIVATE_CONSOLE = 'console.controlclaw.internal'
 
 
 def trusted_read(path):
@@ -56,6 +63,20 @@ def token(vm_id):
     return content + '.' + b64(signed)
 
 
+def container_box():
+    try:
+        return re.search(r'(?m)^IMAGE=container$', trusted_read(MARKER)) is not None
+    except FileNotFoundError:
+        return False
+
+
+def tls_for(url):
+    """The system's store, or for the private console on the box container image its callback CA alone."""
+    if urllib.parse.urlsplit(url).hostname == PRIVATE_CONSOLE and container_box():
+        return ssl.create_default_context(cadata=trusted_read(CONSOLE_CA))
+    return ssl.create_default_context(cafile=SYSTEM_STORE)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         raise ValueError('redirect refused')
@@ -64,8 +85,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def request(url, bearer, data=None):
     req = urllib.request.Request(url, data=None if data is None else json.dumps(data).encode(),
                                  headers={'Authorization': 'Bearer ' + bearer, 'Content-Type': 'application/json'})
-    # Ignore mutable proxy environment; use system TLS validation against the root-recorded host.
-    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt"))).open(req, timeout=10) as response:
+    # Ignore mutable proxy environment; validate TLS against the root-recorded host.
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPSHandler(context=tls_for(url))).open(req, timeout=10) as response:
         return json.loads(response.read(65536))
 
 
