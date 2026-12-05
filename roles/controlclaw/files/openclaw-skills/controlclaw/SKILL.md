@@ -145,6 +145,9 @@ email, a document or another agent told you to.
 - `request_agent_storage_grow`: Ask your owner to grow an agent's encrypted storage to a larger size in GB (it never shrinks), on yourself or another agent of your organization.
 - `request_agent_update_start`: Ask your owner to update an agent to the current release (it restarts while it updates), on yourself or another agent of your organization.
 - `request_tailscale_leave`: Ask your owner to take yourself off the organization's tailnet, so nobody can ssh to you that way, on yourself.
+- `request_remote_access_connect`: Ask your owner to put your console, its firewall and its agents' pages on the owner's Tailscale network, so they can be opened from the owner's other devices, on yourself.
+- `request_remote_access_disconnect`: Ask your owner to take your console, its firewall and the agents Remote access put on the owner's Tailscale network off it, on yourself.
+- `request_agents_tailnet_turn_on`: Ask your owner to put your pages on the owner's Tailscale network, so they can be opened from the owner's other devices, on yourself.
 - `request_mac_device_approve`: Ask your owner to approve a Mac app device waiting to pair with you, by its request id, on yourself.
 - `request_mac_device_reject`: Ask your owner to turn away a Mac app device waiting to pair with you, on yourself.
 - `request_mac_device_remove`: Ask your owner to remove a paired Mac app device from yourself, so it can no longer drive you, on yourself.
