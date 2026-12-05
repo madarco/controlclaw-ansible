@@ -1,23 +1,23 @@
-# Made by rust/scripts/build-release.sh 1.11.0 from controlclaw 5708308ef836df7dc158588a966d41b36992a50a. Do not edit by hand.
+# Made by rust/scripts/build-release.sh 1.12.0 from controlclaw a5136ae31b6fab4094e466e18d6e7dc6c819bb89. Do not edit by hand.
 cc_rust_release:
-  version: "1.11.0"
-  commit: "5708308ef836df7dc158588a966d41b36992a50a"
-  base_url: "https://github.com/madarco/controlclaw-ansible/releases/download/rust-v1.11.0"
+  version: "1.12.0"
+  commit: "a5136ae31b6fab4094e466e18d6e7dc6c819bb89"
+  base_url: "https://github.com/madarco/controlclaw-ansible/releases/download/rust-v1.12.0"
   binaries:
-    vm-agent: { asset: "vm-agent-x86_64-linux-musl", sha256: "fcdbf79037ad568cd6ad27759a690ac2661dfec51665aa8f61f3bd9cac549186" }
-    mitm-agent: { asset: "mitm-agent-x86_64-linux-musl", sha256: "8f99f8a5adbc3190a1dd9dab5470bda143015bdbd92d5d69aaa63b701bb1bf3e" }
-    cc-proxy: { asset: "cc-proxy-x86_64-linux-musl", sha256: "a2cf2cb56854360cd1ee89fe5ae87c148055edd36e12f6076f13c2c46486577c" }
+    vm-agent: { asset: "vm-agent-x86_64-linux-musl", sha256: "24499132436eb1fbd563b64d38f06c172ee803bd90283ce88eec8df7eaea4b7a" }
+    mitm-agent: { asset: "mitm-agent-x86_64-linux-musl", sha256: "81955e30d9b8c9b44f2d4468af73b6b20f3314b862886c17cac1c8df6fb8d95b" }
+    cc-proxy: { asset: "cc-proxy-x86_64-linux-musl", sha256: "b100bf71e71c44af4be0730f233070021c41b79de617a2fbee451caab5239343" }
     cc-migrate: { asset: "cc-migrate-x86_64-linux-musl", sha256: "195afe3a4bc2665b78dced52da6422c98366300bd44eb697b87bf9e99ac56084" }
   ui:
-    app.css: { asset: "mitm-agent-ui-app.css", sha256: "10369640735648ed7d5dc4930db226905e35b4350bede2a7e24759d6efff0fd7" }
+    app.css: { asset: "mitm-agent-ui-app.css", sha256: "2b2dbaa02347e149ce0477c3d80de653a18f45144335bc5382b5b4359c4ba353" }
     app.js: { asset: "mitm-agent-ui-app.js", sha256: "09dec44ad82d70cb54e6662cbe42549c10cc7cfacf5eddae78e004ead2172855" }
     doctor-start.js: { asset: "mitm-agent-ui-doctor-start.js", sha256: "e2e96bd2b445d07c2f8cbc81b2d3243e75e73426307aaeb460f88c6fbfb73ca0" }
     panel.html: { asset: "mitm-agent-ui-panel.html", sha256: "6f229276910d6ef39be70ffcd91e4e71738e8588409c964945e4b43539318d70" }
-    panel.js: { asset: "mitm-agent-ui-panel.js", sha256: "9022b1ec256a49105d647c3edf64435fa499e488c678e81532da984075dd6bbc" }
+    panel.js: { asset: "mitm-agent-ui-panel.js", sha256: "cbe203837b0709382054aaf3343b99afe7979e54d62c26e1f3241bdd7ef49a38" }
     panel.css: { asset: "mitm-agent-ui-panel.css", sha256: "d1103d78adc6f0bfa5ce3c86e310f1940314dcafc411ef8d1fc94db81add69c7" }
     connector-icons.pack: { asset: "mitm-agent-ui-connector-icons.pack", sha256: "a2893c845676cf4823bf60259e9d675b56a076262858cbd6fa5121a97c0daa21" }
   binaries_aarch64:
-    vm-agent: { asset: "vm-agent-aarch64-linux-musl", sha256: "30d82753dbaeb01e92658d980100d9bec6ca3d965af78a983a1b07f18d4251e8" }
-    mitm-agent: { asset: "mitm-agent-aarch64-linux-musl", sha256: "dd1ef2397ff9d13959a5c65a2df8593564e060a83aaf4642f6b4f7fc9dc12ba3" }
-    cc-proxy: { asset: "cc-proxy-aarch64-linux-musl", sha256: "7329b8feeb8d27dc13cb61374b05e7564d732632b9425b44be924f50f17503a0" }
+    vm-agent: { asset: "vm-agent-aarch64-linux-musl", sha256: "f5f7d6a3e5697be6f75388e057c5e2fd28ebfc1ad71089553d9ec2df1213dd01" }
+    mitm-agent: { asset: "mitm-agent-aarch64-linux-musl", sha256: "01b9a0177e14a407f20dd0540f5953ec896fdc3460ba481aa1239fb3d0e7aee9" }
+    cc-proxy: { asset: "cc-proxy-aarch64-linux-musl", sha256: "47330d37ea68a0716943b3e7098c3631e4b6379143b9c27527df4112df4db6d7" }
     cc-migrate: { asset: "cc-migrate-aarch64-linux-musl", sha256: "b952eb0d79548fbcc47ee363a8dcf85d96333eb6a4eacf9165669d9aa79d64c9" }
