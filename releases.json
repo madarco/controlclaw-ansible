@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.58.0",
+    "date": "2026-12-05",
+    "changes": [
+      "A console you host yourself can run on one machine with nothing public.",
+      "Agents in Docker run on ARM servers and on a Mac."
+    ]
+  },
+  {
     "version": "1.57.0",
     "date": "2026-12-04",
     "changes": [
