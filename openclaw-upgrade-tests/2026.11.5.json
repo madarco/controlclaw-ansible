@@ -24,14 +24,14 @@
     ],
     "turn_before": "no model; no model",
     "turn_after": "no model",
-    "migration_seconds": 72,
+    "migration_seconds": 201,
     "drive_after": "/home/controlclaw/drive/Slow fuse.rclone",
     "drive_in_agents_md": true,
-    "candidate_commit": "12c25d60283d5d5e90155913f6d07ad32f6ea7fa",
-    "tree": "9fd74143476a84892e36f507ce7ac7079fbe84b1b5b0817d74d0d27a3f2b3827"
+    "candidate_commit": "86b1089884228aca436346679a84bfae3d692a3f",
+    "tree": "c43020ef8cb59c799cd084422a576b214d38eb9cc7cbf2514aa3ae32a3175f44"
   },
   {
-    "path": "2026.11.5@v1.57.0+big+drive",
+    "path": "2026.11.5@v1.58.0+big+drive",
     "pass": true,
     "why": "",
     "before": "2026.11.5",
@@ -58,7 +58,7 @@
     "migration_seconds": null,
     "drive_after": "/home/controlclaw/drive/Slow fuse.rclone",
     "drive_in_agents_md": true,
-    "candidate_commit": "12c25d60283d5d5e90155913f6d07ad32f6ea7fa",
-    "tree": "9fd74143476a84892e36f507ce7ac7079fbe84b1b5b0817d74d0d27a3f2b3827"
+    "candidate_commit": "86b1089884228aca436346679a84bfae3d692a3f",
+    "tree": "c43020ef8cb59c799cd084422a576b214d38eb9cc7cbf2514aa3ae32a3175f44"
   }
 ]
