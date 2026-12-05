@@ -101,5 +101,53 @@ class TrustTests(unittest.TestCase):
         self.assertFalse(trust.SOURCE.exists())
 
 
+class ConsoleCaTests(unittest.TestCase):
+    """Which CAs the calls to the console trust: the private console's callback CA only on the box container image."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        for name in ['MARKER', 'CONSOLE_CA']:
+            item = patch.object(trust, name, root / name)
+            item.start()
+            self.addCleanup(item.stop)
+        key = root / 'ca.key'
+        subprocess.check_call(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+                               '-keyout', str(key), '-out', str(trust.CONSOLE_CA), '-days', '1', '-subj', '/CN=console callback test'],
+                              stderr=subprocess.DEVNULL)
+        trust.CONSOLE_CA.chmod(0o644)
+        self.private = 'https://console.controlclaw.internal/api/vm-agent/ca'
+
+    def marker(self, text):
+        trust.MARKER.write_text(text)
+        trust.MARKER.chmod(0o644)
+
+    @staticmethod
+    def subjects(context):
+        return [dict(x[0] for x in c['subject']).get('commonName') for c in context.get_ca_certs()]
+
+    def test_container_box_trusts_the_callback_ca_alone_for_the_private_console(self):
+        self.marker('RELEASE=1.60.0\nIMAGE=container\n')
+        self.assertEqual(self.subjects(trust.tls_for(self.private)), ['console callback test'])
+
+    def test_cloud_vm_ignores_the_file(self):
+        self.marker('RELEASE=1.60.0\n')  # a VM's marker: no IMAGE=container line
+        self.assertNotIn('console callback test', self.subjects(trust.tls_for(self.private)))
+
+    def test_no_marker_ignores_the_file(self):
+        self.assertNotIn('console callback test', self.subjects(trust.tls_for(self.private)))
+
+    def test_other_host_uses_the_system_store(self):
+        self.marker('IMAGE=container\n')
+        self.assertNotIn('console callback test', self.subjects(trust.tls_for('https://controlclaw.example/api/vm-agent/ca')))
+
+    def test_writable_ca_file_refused(self):
+        self.marker('IMAGE=container\n')
+        trust.CONSOLE_CA.chmod(0o666)
+        with self.assertRaises(ValueError):
+            trust.tls_for(self.private)
+
+
 if __name__ == '__main__':
     unittest.main()

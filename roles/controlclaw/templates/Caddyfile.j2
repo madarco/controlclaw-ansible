@@ -3,9 +3,20 @@
    replays from disk), rather than a new provisioning variable that a self-update would lose.
    Unset on a box provisioned without a callback URL: then 'self' alone, and the embed simply
    does not frame. -#}
+{#- The console's certificate for this box's .localhost names (caddy-pages.yml). Decided here from the
+    marker file again, never from a var alone: on the box container image, for a .localhost name. -#}
+{% set cc_marker = (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') -%}
+{% set cc_pages_on = cc_pages_tls | default(false) | bool and cc_marker and (vm_hostname | default('') is search('\\.localhost$')) -%}
 {% set console_origin = ((config_api_url | urlsplit('scheme')) ~ '://' ~ (config_api_url | urlsplit('netloc'))) if (config_api_url is defined and config_api_url) else '' -%}
+{#- A console with nothing public is called on its private name, and opened in the browser at
+    cc_console_browser_origin (console-private.yml): the frame's parent is that one. -#}
+{% if cc_marker and cc_console_private | default(false) | bool and cc_console_browser_origin | default('') %}{% set console_origin = cc_console_browser_origin %}{% endif -%}
 # Managed by Ansible (roles/controlclaw/templates/Caddyfile.j2). Do not edit on the box.
 {
+{% if cc_pages_on %}
+    # Pages at .localhost with the console's certificate: no ACME account, no issuer.
+    auto_https disable_certs
+{% else %}
     email {{ caddy_acme_email }}
     # Issuers are explicit and tried in this order: Let's Encrypt, then ZeroSSL. Every box still
     # gets a certificate of its own for its own name, with its own key. The second issuer exists
@@ -14,6 +25,7 @@
     # certificate at all. ZeroSSL's ACME endpoint gets its account binding from the email above.
     cert_issuer acme https://acme-v02.api.letsencrypt.org/directory
     cert_issuer acme https://acme.zerossl.com/v2/DV90
+{% endif %}
 }
 
 # Every route to the vm-agent: its port first, then the old one while it still listens there too
@@ -29,6 +41,10 @@
 }
 
 {{ vm_hostname }}{% if cc_handle_alias | default('') and cc_handle_alias != vm_hostname %}, {{ cc_handle_alias }}{% endif %} {
+{% if cc_pages_on %}
+    # The console's certificate for this box's .localhost names (caddy.yml); no ACME.
+    tls /etc/caddy/cc-pages.crt /etc/caddy/cc-pages.key
+{% endif %}
     # Control plane -> vm-agent (bearer JWT checked by the vm-agent itself)
     handle /__cc/agent/* {
         uri strip_prefix /__cc/agent
@@ -156,6 +172,10 @@
 # https:`): browsers enforce every policy they get, so this one holds whatever OpenClaw sends. The
 # handle a claim adds is appended here by cc-pool-local.cjs, as for the main site above.
 sandbox.{{ vm_hostname }} {
+{% if cc_pages_on %}
+    # The console's certificate for this box's .localhost names (caddy.yml); no ACME.
+    tls /etc/caddy/cc-pages.crt /etc/caddy/cc-pages.key
+{% endif %}
     @renderer {
         method GET HEAD
         path /__openclaw__/a2ui/a2ui.bundle.js /__openclaw__/a2ui/a2ui-v0.9.bundle.js

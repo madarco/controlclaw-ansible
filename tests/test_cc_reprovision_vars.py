@@ -61,6 +61,23 @@ class ContainerVarsAcrossAnUpdate(unittest.TestCase):
         for name in ('IN_CONTAINER', 'USES_DOCKER', 'TAILSCALE_TUN'):
             self.assertIn(f'{name}="${{{name}:-}}"', SCRIPT)
 
+    def test_a_box_of_a_console_with_nothing_public_keeps_its_relay_and_browser_origin(self):
+        v = rebuilt({'ROLE': 'mitm', 'IN_CONTAINER': 'true', 'ORG_ID': 'o', 'CONTROLCLAW_URL': 'https://console.controlclaw.internal',
+                     'CONSOLE_RELAY_IP': '172.30.17.253', 'CONSOLE_BROWSER_ORIGIN': 'http://localhost:3000'})
+        self.assertEqual(v['cc_console_relay_ip'], '172.30.17.253')
+        self.assertEqual(v['cc_console_browser_origin'], 'http://localhost:3000')
+        self.assertNotIn('cc_console_relay_ip', rebuilt({}), 'a VM gets none')
+        task = (Path(__file__).resolve().parents[1] / 'roles/controlclaw/tasks/self-update.yml').read_text()
+        block = task[task.index('{% if cc_console_private | default(false) | bool and '):]
+        for line in ('CONSOLE_RELAY_IP=', 'CONSOLE_BROWSER_ORIGIN='):
+            self.assertIn(line, block[:block.index('{% endif %}')])
+        # Both quoted: update.conf is sourced by a root shell (review of PR 44, finding 3).
+        self.assertIn("CONSOLE_RELAY_IP={{ cc_console_relay_ip | default('') | quote }}", block)
+        # The marker file decides, inline, never a var (finding 1).
+        self.assertIn("/etc/controlclaw/base-image", block[:block.index('%}')])
+        for name in ('CONSOLE_RELAY_IP', 'CONSOLE_BROWSER_ORIGIN'):
+            self.assertIn(f'{name}="${{{name}:-}}"', SCRIPT)
+
 
 if __name__ == '__main__':
     unittest.main()

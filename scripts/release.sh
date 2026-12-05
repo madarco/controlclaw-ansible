@@ -91,21 +91,41 @@ fi
 if [ -f "$rust" ]; then
   python3 - "$rust" <<'PY' || exit 1
 import re, sys
-blocks, current = {}, None
+# Each pin by name, with its asset and sha256: one-line (`name: { asset: "...", sha256: "..." }`,
+# what build-release.sh writes) or one field per line. Quoted names and a comment after a block's
+# header are read too.
+blocks, current, entry = {}, None, None
+def value(v):
+    return v.strip().strip(',').strip().strip('"\'')
 for line in open(sys.argv[1]).read().splitlines():
-    m = re.match(r'^  (\w+):\s*$', line)
+    m = re.match(r'^  (\w+):\s*(#.*)?$', line)
     if m:
-        current = blocks.setdefault(m.group(1), set())
+        current, entry = blocks.setdefault(m.group(1), {}), None
         continue
-    m = re.match(r'^    ([\w.-]+):', line)
+    m = re.match(r'^    (["\']?)([\w.-]+)\1:\s*(.*)$', line)
     if m and current is not None:
-        current.add(m.group(1))
-    elif re.match(r'^\s{0,2}\S', line):
-        current = None
-missing = sorted(blocks.get('binaries', set()) - blocks.get('binaries_aarch64', set()))
-if 'binaries_aarch64' not in blocks or missing:
-    sys.exit("release.sh: vars/rust_release.yml pins no aarch64 build" + (f" of {', '.join(missing)}" if missing and 'binaries_aarch64' in blocks else "s")
-             + " (binaries_aarch64); pin a Rust release made by rust/scripts/build-release.sh with both architectures")
+        entry = current.setdefault(m.group(2), {})
+        for k, v in re.findall(r'(asset|sha256)\s*:\s*("[^"]*"|\'[^\']*\'|[^,}\s]+)', m.group(3)):
+            entry[k] = value(v)
+        continue
+    m = re.match(r'^      (asset|sha256)\s*:\s*(.+?)\s*(#.*)?$', line)
+    if m and entry is not None:
+        entry[m.group(1)] = value(m.group(2))
+        continue
+    if re.match(r'^\s{0,2}\S', line):
+        current, entry = None, None
+x86, arm = blocks.get('binaries', {}), blocks.get('binaries_aarch64')
+fix = "; pin a Rust release made by rust/scripts/build-release.sh with both architectures"
+if arm is None:
+    sys.exit("release.sh: vars/rust_release.yml pins no aarch64 builds (binaries_aarch64)" + fix)
+problems = [f"{n} is missing" for n in sorted(set(x86) - set(arm))]
+for n, e in sorted(arm.items()):
+    if not re.fullmatch(r'[0-9a-f]{64}', e.get('sha256', '')):
+        problems.append(f"{n} has no sha256")
+    if 'aarch64' not in e.get('asset', ''):
+        problems.append(f"{n} has no aarch64 asset")
+if problems:
+    sys.exit("release.sh: vars/rust_release.yml's aarch64 builds (binaries_aarch64): " + ", ".join(problems) + fix)
 PY
 fi
 

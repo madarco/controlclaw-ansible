@@ -135,6 +135,11 @@
   ansible.builtin.include_tasks: docker-linux.yml
   when: not ci_test and controlclaw_uses_docker | bool
 
+# Before the firewall rules and every service: whether this box calls a console with nothing public
+# (the box container image only), and that console's CAs on disk.
+- name: Include the private console's tasks (the box container image only)
+  ansible.builtin.include_tasks: console-private.yml
+
 - name: Include firewall configuration tasks
   ansible.builtin.include_tasks: firewall-linux.yml
   when: not ci_test

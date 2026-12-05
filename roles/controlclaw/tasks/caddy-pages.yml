@@ -1,0 +1,89 @@
+---
+# A box whose pages are at <name>.localhost (Docker servers: Only this machine; console-private.yml):
+# the console's certificate for its names, served instead of asking an ACME server, which cannot
+# issue for .localhost.
+#
+# Only on the box container image (the marker file, read inline: never a var), only for a name under
+# .localhost, and only with both the certificate and its key. Written once and never over: the console
+# renews it in these files itself (its daily docker-certs job), and an update must not put the first
+# one back. Caddy serves it only when the file is here and the same three hold (the templates read
+# the marker again).
+
+- name: Refuse a pages certificate without its key, or for a name not under .localhost
+  ansible.builtin.assert:
+    that:
+      - cc_tls_cert_pem | default('') | length > 0
+      - cc_tls_key_pem | default('') | length > 0
+      - vm_hostname | default('') is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.localhost$')
+    fail_msg: >-
+      A pages certificate from the console comes with its key, for a name under .localhost only.
+      ({{ vm_hostname | default('no name') }}): nothing is written, and Caddy keeps its issuers.
+    quiet: true
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_tls_cert_pem | default('') | length > 0 or cc_tls_key_pem | default('') | length > 0
+
+- name: The box's pages key, from the console
+  ansible.builtin.copy:
+    dest: /etc/caddy/cc-pages.key
+    content: "{{ cc_tls_key_pem | trim }}\n"
+    owner: root
+    group: caddy
+    mode: '0640'
+    force: false
+  no_log: true
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_tls_key_pem | default('') | length > 0
+
+# The first boot's vars file stays in /root (root's, 0600; cc-doctor-trust reads it later): the key
+# is taken out of it once it is in /etc/caddy, so the box keeps one copy of it.
+- name: The pages key out of the first boot's vars file
+  ansible.builtin.shell: |
+    set -eu
+    f=/root/cc-ansible-vars.json
+    [ -f "$f" ] || exit 0
+    python3 -I - "$f" <<'PY'
+    import json, os, sys
+    path = sys.argv[1]
+    data = json.load(open(path))
+    if 'cc_tls_key_pem' not in data:
+        print('absent'); sys.exit(0)
+    del data['cc_tls_key_pem']
+    tmp = path + '.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as out:
+        json.dump(data, out)
+    os.replace(tmp, path)
+    print('removed')
+    PY
+  register: cc_pages_key_scrub
+  changed_when: cc_pages_key_scrub.stdout == 'removed'
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_tls_key_pem | default('') | length > 0
+
+- name: The box's pages certificate, from the console
+  ansible.builtin.copy:
+    dest: /etc/caddy/cc-pages.crt
+    content: "{{ cc_tls_cert_pem | trim }}\n"
+    owner: root
+    group: caddy
+    mode: '0644'
+    force: false
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_tls_cert_pem | default('') | length > 0
+
+- name: Look for the box's pages certificate and key
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/etc/caddy/cc-pages.crt, /etc/caddy/cc-pages.key]
+  register: cc_pages_files
+
+- name: Decide whether Caddy serves the console's certificate (the templates check the marker again)
+  ansible.builtin.set_fact:
+    cc_pages_tls: >-
+      {{ ((lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$'))
+         and (cc_pages_files.results | map(attribute='stat.exists') | min)
+         and (vm_hostname | default('') is search('\.localhost$')) }}

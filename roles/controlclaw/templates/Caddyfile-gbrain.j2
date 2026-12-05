@@ -1,3 +1,7 @@
+{#- The console's certificate for this box's .localhost names (caddy-pages.yml). Decided here from the
+    marker file again, never from a var alone: on the box container image, for a .localhost name. -#}
+{% set cc_marker = (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') -%}
+{% set cc_pages_on = cc_pages_tls | default(false) | bool and cc_marker and (vm_hostname | default('') is search('\\.localhost$')) -%}
 # Managed by Ansible (roles/controlclaw/templates/Caddyfile-gbrain.j2). Do not edit on the box.
 #
 # Caddy on the organization's BRAIN box (controlclaw docs/plans/gbrain.md §9). It terminates TLS for
@@ -12,10 +16,15 @@
 # OAuth and metadata routes are never reached from here: nothing made on the admin page (a client,
 # a token) can reach the brain from outside.
 {
+{% if cc_pages_on %}
+    # Pages at .localhost with the console's certificate: no ACME account, no issuer.
+    auto_https disable_certs
+{% else %}
     email {{ caddy_acme_email }}
     # The same issuers, in the same order, as every other box: Let's Encrypt, then ZeroSSL.
     cert_issuer acme https://acme-v02.api.letsencrypt.org/directory
     cert_issuer acme https://acme.zerossl.com/v2/DV90
+{% endif %}
     admin off
 }
 
@@ -32,6 +41,10 @@
 }
 
 {{ vm_hostname }} {
+{% if cc_pages_on %}
+    # The console's certificate for this box's .localhost name (caddy-pages.yml); no ACME.
+    tls /etc/caddy/cc-pages.crt /etc/caddy/cc-pages.key
+{% endif %}
     # Control plane -> vm-agent (bearer JWT checked by the vm-agent itself).
     handle /__cc/agent/* {
         uri strip_prefix /__cc/agent

@@ -9,6 +9,18 @@
 #
 # Design: controlclaw docs/plans/gbrain.md §3.
 
+# GBrain is published for linux-x64 (and darwin-arm64) only: an aarch64 brain would install the x64
+# file, which passes its checksum and then fails with "Exec format error" at its first run. Refused
+# here instead, before anything is installed, with what to do.
+- name: GBrain | Refuse a brain on an architecture GBrain has no Linux build for
+  ansible.builtin.assert:
+    that:
+      - ansible_architecture == 'x86_64'
+    fail_msg: >-
+      GBrain {{ gbrain_version }} has a Linux build for x86_64 only, and this box is {{ ansible_architecture }}.
+      Put the organization's brain on an amd64 machine.
+    quiet: true
+
 # Before the packages, or the postgresql-common postinst creates a `main` cluster on the PLAIN disk
 # (/var/lib/postgresql/16/main) the moment it is installed. The brain's cluster is made by gbrain.yml
 # inside the container; a second one outside it would be an unencrypted database nobody uses.

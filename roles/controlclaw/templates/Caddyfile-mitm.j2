@@ -1,3 +1,7 @@
+{#- The console's certificate for this box's .localhost names (caddy-pages.yml). Decided here from the
+    marker file again, never from a var alone: on the box container image, for a .localhost name. -#}
+{% set cc_marker = (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') -%}
+{% set cc_pages_on = cc_pages_tls | default(false) | bool and cc_marker and (vm_hostname | default('') is search('\\.localhost$')) -%}
 # Managed by Ansible (roles/controlclaw/templates/Caddyfile-mitm.j2). Do not edit on the box.
 #
 # Caddy on the FIREWALL box. It exists for two things: inbound webhooks (controlclaw
@@ -12,6 +16,10 @@
 # a page, Team chat behind the mitm-agent's cookie check, the website logins page, and a bare 404 for everything else. No admin endpoint, no file server, no directory
 # listing, no OpenClaw, no noVNC — none of those exist on this box.
 {
+{% if cc_pages_on %}
+    # Pages at .localhost with the console's certificate: no ACME account, no issuer.
+    auto_https disable_certs
+{% else %}
     email {{ caddy_acme_email }}
     # Issuers are explicit and tried in this order: Let's Encrypt, then ZeroSSL. Every box still
     # gets a certificate of its own for its own name, with its own key. The second issuer exists
@@ -20,12 +28,17 @@
     # certificate at all. ZeroSSL's ACME endpoint gets its account binding from the email above.
     cert_issuer acme https://acme-v02.api.letsencrypt.org/directory
     cert_issuer acme https://acme.zerossl.com/v2/DV90
+{% endif %}
     # Nothing on this box needs Caddy's admin API, and it listens on loopback by default. A
     # firewall box holds the org's secrets; it does not get a second control surface.
     admin off
 }
 
 {{ vm_hostname }}{% if cc_handle_alias | default('') and cc_handle_alias != vm_hostname %}, {{ cc_handle_alias }}{% endif %} {
+{% if cc_pages_on %}
+    # The console's certificate for this box's .localhost names (caddy.yml); no ACME.
+    tls /etc/caddy/cc-pages.crt /etc/caddy/cc-pages.key
+{% endif %}
     handle /phone-stream/* {
         reverse_proxy 127.0.0.1:{{ ingress_port }}
     }

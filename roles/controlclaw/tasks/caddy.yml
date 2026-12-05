@@ -53,6 +53,10 @@
     cc_handle_alias: "{{ pool_handle_file.stdout if (pool_handle_file.rc == 0 and pool_handle_file.stdout is match('^[a-z0-9][a-z0-9-]{0,62}\\.' ~ (vm_hostname.split('.', 1)[1] | regex_escape) ~ '$')) else '' }}"
   when: vm_hostname is defined and vm_hostname | length > 0
 
+# The box's .localhost pages with the console's certificate (caddy-pages.yml), before the Caddyfile.
+- name: Include the box's pages certificate (a console's .localhost pages)
+  ansible.builtin.include_tasks: caddy-pages.yml
+
 - name: Write the Caddyfile
   ansible.builtin.template:
     src: "{{ 'Caddyfile-mitm.j2' if box_role == 'mitm' else ('Caddyfile-gbrain.j2' if box_role == 'gbrain' else 'Caddyfile.j2') }}"
