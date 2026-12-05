@@ -92,7 +92,8 @@
 
 - name: Read the callback CA's constraints
   ansible.builtin.command:
-    cmd: openssl x509 -noout -ext basicConstraints,nameConstraints
+    # The constraints, then the certificate printed again: what is written is what was checked.
+    cmd: openssl x509 -ext basicConstraints,nameConstraints
     stdin: "{{ cc_console_ca | trim }}"
   register: cc_console_ca_ext
   changed_when: false
@@ -103,11 +104,13 @@
 - name: Refuse a callback CA that is not limited to console.controlclaw.internal
   ansible.builtin.assert:
     that:
-      - (cc_console_ca | trim | regex_findall('-----BEGIN CERTIFICATE-----') | length) == 1
+      # One block of any label: OpenSSL's reader (Python's) also takes TRUSTED and X509 CERTIFICATE.
+      - (cc_console_ca | trim | regex_findall('-----BEGIN ') | length) == 1
+      - (cc_console_ca | trim) is match('-----BEGIN CERTIFICATE-----')
       - >-
         cc_console_ca_ext.stdout is search('Basic Constraints: critical\s+CA:TRUE')
       - >-
-        cc_console_ca_ext.stdout is search('Name Constraints: critical\s+Permitted:\s+DNS:console\.controlclaw\.internal\s+Excluded:\s+IP:0\.0\.0\.0/0\.0\.0\.0\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\s*$')
+        cc_console_ca_ext.stdout is search('Name Constraints: critical\s+Permitted:\s+DNS:console\.controlclaw\.internal\s+Excluded:\s+IP:0\.0\.0\.0/0\.0\.0\.0\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\s*-----BEGIN CERTIFICATE-----')
     fail_msg: >-
       The console's callback CA must be one CA certificate whose critical name constraint permits
       console.controlclaw.internal alone and excludes every IP address. This one is refused, and
@@ -117,7 +120,8 @@
 
 - name: Read the pages CA's constraints
   ansible.builtin.command:
-    cmd: openssl x509 -noout -ext basicConstraints,nameConstraints
+    # The constraints, then the certificate printed again: what is written is what was checked.
+    cmd: openssl x509 -ext basicConstraints,nameConstraints
     stdin: "{{ cc_console_pages_ca | trim }}"
   register: cc_console_pages_ca_ext
   changed_when: false
@@ -128,11 +132,13 @@
 - name: Refuse a pages CA that is not limited to localhost
   ansible.builtin.assert:
     that:
-      - (cc_console_pages_ca | trim | regex_findall('-----BEGIN CERTIFICATE-----') | length) == 1
+      # One block of any label: OpenSSL's reader (Python's) also takes TRUSTED and X509 CERTIFICATE.
+      - (cc_console_pages_ca | trim | regex_findall('-----BEGIN ') | length) == 1
+      - (cc_console_pages_ca | trim) is match('-----BEGIN CERTIFICATE-----')
       - >-
         cc_console_pages_ca_ext.stdout is search('Basic Constraints: critical\s+CA:TRUE')
       - >-
-        cc_console_pages_ca_ext.stdout is search('Name Constraints: critical\s+Permitted:\s+DNS:localhost\s+Excluded:\s+IP:0\.0\.0\.0/0\.0\.0\.0\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\s*$')
+        cc_console_pages_ca_ext.stdout is search('Name Constraints: critical\s+Permitted:\s+DNS:localhost\s+Excluded:\s+IP:0\.0\.0\.0/0\.0\.0\.0\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\s*-----BEGIN CERTIFICATE-----')
     fail_msg: >-
       The console's pages CA must be one CA certificate whose critical name constraint permits
       localhost (and the names under it) alone and excludes every IP address. This one is refused, and
@@ -156,7 +162,7 @@
 - name: The console's callback CA, for this box's own clients (by name, never the system's store)
   ansible.builtin.copy:
     dest: /etc/controlclaw/console-ca.pem
-    content: "{{ cc_console_ca | trim }}\n"
+    content: "{{ cc_console_ca_ext.stdout | regex_search('-----BEGIN CERTIFICATE-----[\\s\\S]*?-----END CERTIFICATE-----') }}\n"
     owner: root
     group: root
     mode: '0644'
@@ -167,7 +173,7 @@
 - name: The console's pages CA (an agent's check of its own .localhost certificate, the firewall's of its agents')
   ansible.builtin.copy:
     dest: /etc/controlclaw/console-pages-ca.pem
-    content: "{{ cc_console_pages_ca | trim }}\n"
+    content: "{{ cc_console_pages_ca_ext.stdout | regex_search('-----BEGIN CERTIFICATE-----[\\s\\S]*?-----END CERTIFICATE-----') }}\n"
     owner: root
     group: root
     mode: '0644'

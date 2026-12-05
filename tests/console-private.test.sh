@@ -130,6 +130,27 @@ fresh; container
 if ! play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_pem\":$(python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read()+open(sys.argv[1]).read()))' $D/ca.pem)}" && nothing_written; then
   pass "two certificates in the callback CA: refused"
 else fail "two certificates in the callback CA: refused"; fi
+# Second review of PR 909 (Rust): a block of another label is a certificate to OpenSSL's reader
+# (Python's cadata, cc-doctor-trust), so any second BEGIN is refused, whatever its label.
+for label in "TRUSTED CERTIFICATE" "X509 CERTIFICATE"; do
+  fresh; container
+  extra=$(sed -e "s/BEGIN CERTIFICATE/BEGIN $label/" -e "s/END CERTIFICATE/END $label/" $D/wide-ca.pem)
+  if ! play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_pem\":$(python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read()+sys.argv[2]+"\n"))' $D/ca.pem "$extra")}" && nothing_written; then
+    pass "a $label block after the callback CA: refused"
+  else fail "a $label block after the callback CA: refused"; fi
+done
+fresh; container
+if ! play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_pem\":$(python3 -c 'import json,sys;print(json.dumps("a note\n"+open(sys.argv[1]).read()))' $D/ca.pem)}" && nothing_written; then
+  pass "text before the callback CA's block: refused"
+else fail "text before the callback CA's block: refused"; fi
+# What is written is the certificate openssl printed again, never the var's bytes: text after the
+# block is dropped.
+fresh; container
+if play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_pem\":$(python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read()+"trailing text\n"))' $D/ca.pem)}" \
+  && [ "$(grep -c BEGIN /etc/controlclaw/console-ca.pem)" = 1 ] && ! grep -q trailing /etc/controlclaw/console-ca.pem \
+  && cmp -s <(openssl x509 -in $D/ca.pem) /etc/controlclaw/console-ca.pem; then
+  pass "the callback CA written as openssl printed it: text after it dropped"
+else fail "the callback CA written as openssl printed it: text after it dropped"; fi
 for kv in 'cc_console_relay_ip=172.30.17.253;touch /tmp/x' 'cc_console_relay_ip=300.1.1.1' "cc_console_browser_origin=http://localhost:3000/x" '{"cc_console_browser_origin":"http://a b"}'; do
   fresh; container
   if ! play -e "$(vars mitm)" -e "$kv" && nothing_written && [ ! -e /tmp/x ]; then pass "refused: $kv"; else fail "refused: $kv"; fi
