@@ -145,7 +145,9 @@
     owner: "{{ controlclaw_user }}"
     group: "{{ controlclaw_user }}"
     mode: '0600'
-  when: cc_console_private | default(false) | bool and cc_console_browser_origin | default('') | length > 0
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_console_private | default(false) | bool and cc_console_browser_origin | default('') | length > 0
 
 # The Rust binary picks the brain entry from CC_SERVICE.
 - name: Create controlclaw-agent systemd service
@@ -179,12 +181,12 @@
       Environment=OPENCLAW_GATEWAY_PORT={{ openclaw_gateway_port }}
       # The unit Start / Stop / Restart / Logs act on.
       Environment=CC_SERVICE={{ 'gbrain' if box_role == 'gbrain' else 'openclaw' }}
-      {% if cc_console_private | default(false) | bool %}
+      {% if cc_console_private | default(false) | bool and (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') %}
       # A console with nothing public (console-private.yml): its CA, for its private name only. The
       # agent checks again that this is the box container image and that the CA is constrained.
       Environment=CC_CONTROL_PLANE_CA=/etc/controlclaw/console-ca.pem
       {% endif %}
-      {% if cc_console_pages | default(false) | bool %}
+      {% if cc_console_pages | default(false) | bool and (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') %}
       # The console's pages CA: before it reports ready the agent checks that its own .localhost
       # name serves a valid certificate, which comes from that CA.
       Environment=CC_AGENT_PAGES_CA=/etc/controlclaw/console-pages-ca.pem

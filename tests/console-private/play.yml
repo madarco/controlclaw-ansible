@@ -1,4 +1,5 @@
-# For tests/console-private.test.sh: the private console's tasks, then the Caddyfiles rendered.
+# For tests/console-private.test.sh: the private console's tasks and the pages certificate's tasks as
+# the role runs them, then every Caddyfile rendered.
 - hosts: localhost
   connection: local
   gather_facts: true
@@ -10,17 +11,15 @@
     vm_hostname: atlas.localhost
     config_api_url: https://console.controlclaw.internal/api/vm-agent/config
     controlclaw_url: https://console.controlclaw.internal
+    templates_from: "{{ playbook_dir }}/../../roles/controlclaw/templates"
   tasks:
     - ansible.builtin.include_tasks: ../../roles/controlclaw/tasks/console-private.yml
+    - ansible.builtin.include_tasks: ../../roles/controlclaw/tasks/caddy-pages.yml
     - name: Say what was decided
       ansible.builtin.copy:
         dest: /tmp/decided
-        content: "private={{ cc_console_private }} container={{ cc_box_container_image }}\n"
-    - ansible.builtin.set_fact:
-        cc_pages_tls: "{{ cc_box_container_image | bool and cc_tls_cert_pem | default('') | length > 0 }}"
+        content: "private={{ cc_console_private }} container={{ cc_box_container_image }} pages={{ cc_pages_tls }}\n"
     - ansible.builtin.template:
-        src: ../../roles/controlclaw/templates/Caddyfile.j2
-        dest: /tmp/Caddyfile
-    - ansible.builtin.template:
-        src: ../../roles/controlclaw/templates/Caddyfile-mitm.j2
-        dest: /tmp/Caddyfile-mitm
+        src: "{{ templates_from }}/{{ item }}"
+        dest: "/tmp/{{ item | replace('.j2', '') }}"
+      loop: [Caddyfile.j2, Caddyfile-mitm.j2, Caddyfile-gbrain.j2]

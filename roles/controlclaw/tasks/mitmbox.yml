@@ -477,7 +477,7 @@
       # paths (/api/vm-agent/, /api/internal/ready-pool/) on this exact host. Nothing in them is
       # changed.
       Environment=MITM_CONTROL_PLANE_HOST={{ controlclaw_url | urlsplit('hostname') }}
-      {% if cc_console_private | default(false) | bool and cc_console_relay_ip | default('') | length > 0 %}
+      {% if cc_console_private | default(false) | bool and cc_console_relay_ip | default('') | length > 0 and (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') %}
       # A console with nothing public (console-private.yml): its name goes to its relay, on the
       # outside network, checked against its own CA alone. The proxy checks again that this is the
       # box container image, that the CA is constrained to that one name, and that the address is
@@ -542,14 +542,14 @@
       Environment=ACTIVITY_CURSOR_PATH=/opt/controlclaw/mitm/logs/activity.cursor
       # Firewall control channel: heartbeat + the console's start/stop/restart of the proxy.
       Environment=FIREWALL_URL={{ controlclaw_url }}/api/vm-agent/firewall
-      {% if cc_console_private | default(false) | bool %}
+      {% if cc_console_private | default(false) | bool and (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') %}
       # A console with nothing public (console-private.yml): its CA for the calls above, its pages
       # CA for the calls to this firewall's agents by their .localhost names, and the console in the
       # owner's browser for the links on this firewall's pages.
       Environment=CC_CONTROL_PLANE_CA=/etc/controlclaw/console-ca.pem
       Environment=CONSOLE_BROWSER_ORIGIN={{ cc_console_browser_origin | default('') }}
       {% endif %}
-      {% if cc_console_pages | default(false) | bool %}
+      {% if cc_console_pages | default(false) | bool and (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') %}
       Environment=CC_AGENT_PAGES_CA=/etc/controlclaw/console-pages-ca.pem
       {% endif %}
       # App integrations (tasks/connector.yml): the runtime on loopback, its admin token from the

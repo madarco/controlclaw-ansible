@@ -1,3 +1,7 @@
+{#- The console's certificate for this box's .localhost names (caddy-pages.yml). Decided here from the
+    marker file again, never from a var alone: on the box container image, for a .localhost name. -#}
+{% set cc_marker = (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$') -%}
+{% set cc_pages_on = cc_pages_tls | default(false) | bool and cc_marker and (vm_hostname | default('') is search('\\.localhost$')) -%}
 # Managed by Ansible (roles/controlclaw/templates/Caddyfile-mitm.j2). Do not edit on the box.
 #
 # Caddy on the FIREWALL box. It exists for two things: inbound webhooks (controlclaw
@@ -12,7 +16,7 @@
 # a page, Team chat behind the mitm-agent's cookie check, the website logins page, and a bare 404 for everything else. No admin endpoint, no file server, no directory
 # listing, no OpenClaw, no noVNC — none of those exist on this box.
 {
-{% if cc_pages_tls | default(false) | bool %}
+{% if cc_pages_on %}
     # Pages at .localhost with the console's certificate: no ACME account, no issuer.
     auto_https disable_certs
 {% else %}
@@ -31,7 +35,7 @@
 }
 
 {{ vm_hostname }}{% if cc_handle_alias | default('') and cc_handle_alias != vm_hostname %}, {{ cc_handle_alias }}{% endif %} {
-{% if cc_pages_tls | default(false) | bool %}
+{% if cc_pages_on %}
     # The console's certificate for this box's .localhost names (caddy.yml); no ACME.
     tls /etc/caddy/cc-pages.crt /etc/caddy/cc-pages.key
 {% endif %}

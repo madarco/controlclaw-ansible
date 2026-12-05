@@ -1,8 +1,11 @@
 #!/bin/bash
-# Tests roles/controlclaw/tasks/console-private.yml: a console with nothing public's CA and settings
-# are used on the box container image only (/etc/controlclaw/base-image says IMAGE=container), never
-# on a VM whatever its vars say, and are kept across an update; the Caddyfiles serve the console's
-# certificate with no ACME, and frame the noVNC page in the console the owner opens.
+# Tests roles/controlclaw/tasks/console-private.yml and caddy-pages.yml: a console with nothing
+# public's CAs and settings are used on the box container image only, decided from
+# /etc/controlclaw/base-image and never from a var; a CA not limited to its one name, or a setting of
+# another shape, stops the run with nothing written; neither CA goes in the system's store; a pages
+# certificate is for .localhost names only, with its key, written once; the Caddyfiles serve it with
+# no ACME and frame noVNC in the console the owner opens; a VM's Caddyfiles are byte-identical to
+# main's.
 #
 #   bash tests/console-private.test.sh          runs itself in a throwaway container (needs docker)
 #   bash tests/console-private.test.sh --here   runs on this machine, as root. ONLY in that container.
@@ -11,67 +14,156 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 if [ "${1:-}" != "--here" ]; then
   docker build --platform linux/amd64 -q -t cc-rust-runtime-test "$HERE/rust-runtime" >/dev/null || exit 1
-  exec docker run --platform linux/amd64 --rm -v "$REPO:/repo:ro" cc-rust-runtime-test bash /repo/tests/console-private.test.sh --here
+  # main's templates, for the VM comparison.
+  MAIN="$(mktemp -d)"; trap 'rm -rf "$MAIN"' EXIT
+  git -C "$REPO" archive origin/main roles/controlclaw/templates | tar -x -C "$MAIN"
+  # NET_ADMIN: a second interface, for a relay reached by another one than the default route's.
+  exec docker run --platform linux/amd64 --rm --cap-add NET_ADMIN -v "$REPO:/repo:ro" -v "$MAIN:/main:ro" cc-rust-runtime-test bash /repo/tests/console-private.test.sh --here
 fi
-[ -f /.dockerenv ] || { echo "run without --here: this writes /etc/controlclaw"; exit 2; }
+[ -f /.dockerenv ] || { echo "run without --here: this writes /etc/controlclaw and /etc/caddy"; exit 2; }
 
 fails=0
 pass() { echo "ok    $1"; }
-fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
-CA="$(cat /repo/tests/console-private/ca.pem)"
-fresh() { rm -rf /etc/controlclaw /usr/local/share/ca-certificates/controlclaw-console.crt /tmp/decided /tmp/Caddyfile*; mkdir -p /etc/controlclaw; }
-play() { (cd /repo/tests/console-private && ansible-playbook -i localhost, play.yml "$@" > /tmp/play.log 2>&1); }
-vars() { printf '{"box_role":"%s","cc_console_ca_pem":%s,"cc_console_pages_ca_pem":%s,"cc_console_relay_ip":"172.30.17.253","cc_console_browser_origin":"http://localhost:3000","cc_tls_cert_pem":"x","cc_tls_key_pem":"y"}' \
-  "$1" "$(printf '%s' "$CA" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')" "$(printf '%s' "$CA" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')"; }
+fail() { echo "FAIL  $1"; fails=$((fails + 1)); tail -25 /tmp/play.log | sed 's/^/      /'; }
+getent group caddy >/dev/null || groupadd caddy
+D=/repo/tests/console-private
+j() { python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read()))' "$1"; }
+CA="$(cat $D/ca.pem)"
+fresh() { rm -rf /etc/controlclaw /etc/caddy/cc-pages.* /usr/local/share/ca-certificates/controlclaw-console.crt /tmp/decided /tmp/Caddyfile*; mkdir -p /etc/controlclaw /etc/caddy; update-ca-certificates --fresh >/dev/null 2>&1; }
+container() { printf 'ANSIBLE_COMMIT=abc\nRELEASE=1.59.0\nIMAGE=container\n' > /etc/controlclaw/base-image; }
+play() { (cd $D && ansible-playbook -i localhost, play.yml "$@" > /tmp/play.log 2>&1); }
+vars() { # role [callback-ca-file] [pages-ca-file] [extra json]
+  printf '{"box_role":"%s","cc_console_ca_pem":%s,"cc_console_pages_ca_pem":%s,"cc_console_relay_ip":"172.30.17.253","cc_console_browser_origin":"http://localhost:3000","cc_tls_cert_pem":"CERT-1","cc_tls_key_pem":"KEY-1"%s}' \
+    "$1" "$(j "${2:-$D/ca.pem}")" "$(j "${3:-$D/pages-ca.pem}")" "${4:-}"; }
+nothing_written() { [ ! -e /etc/controlclaw/console-ca.pem ] && [ ! -e /etc/controlclaw/console-pages-ca.pem ] && [ ! -e /etc/caddy/cc-pages.key ] && [ ! -e /etc/caddy/cc-pages.crt ]; }
+main_render() { # a VM's Caddyfiles from main's templates, with the same vars
+  (cd $D && ansible-playbook -i localhost, play.yml -e "templates_from=/main/roles/controlclaw/templates" -e '{"box_role":"openclaw"}' > /tmp/play-main.log 2>&1) || return 1
+  for f in Caddyfile Caddyfile-mitm Caddyfile-gbrain; do cp /tmp/$f /tmp/main-$f; done; }
 
 # A VM: no marker. The vars are ignored, nothing is written, and that is said.
 fresh
-if play -e "$(vars mitm)" && grep -q "private=False container=False" /tmp/decided && [ ! -e /etc/controlclaw/console-ca.pem ] \
-  && [ ! -e /usr/local/share/ca-certificates/controlclaw-console.crt ] && grep -q "this box ignores it" /tmp/play.log \
-  && grep -q "email " /tmp/Caddyfile-mitm && ! grep -q "cc-pages.crt" /tmp/Caddyfile-mitm; then
+if play -e "$(vars mitm)" && grep -q "private=False container=False pages=False" /tmp/decided && nothing_written \
+  && grep -q "this box ignores it" /tmp/play.log && grep -q "email " /tmp/Caddyfile-mitm && ! grep -q "cc-pages" /tmp/Caddyfile*; then
   pass "a VM ignores the private console's vars"
-else fail "a VM ignores the private console's vars"; tail -30 /tmp/play.log; fi
+else fail "a VM ignores the private console's vars"; fi
 
-# A marker that says something else (the VM base image's): the same.
-fresh; printf 'ANSIBLE_COMMIT=abc\nIMAGE=base\n' > /etc/controlclaw/base-image
-if play -e "$(vars mitm)" && grep -q "private=False" /tmp/decided && [ ! -e /etc/controlclaw/console-ca.pem ]; then
-  pass "another image's marker ignores them too"
-else fail "another image's marker ignores them too"; fi
+# A VM renders the Caddyfiles byte for byte as main does.
+fresh
+if main_render && play -e '{"box_role":"openclaw"}' && cmp -s /tmp/Caddyfile /tmp/main-Caddyfile && cmp -s /tmp/Caddyfile-mitm /tmp/main-Caddyfile-mitm && cmp -s /tmp/Caddyfile-gbrain /tmp/main-Caddyfile-gbrain; then
+  pass "a VM's Caddyfiles are main's, byte for byte"
+else fail "a VM's Caddyfiles are main's, byte for byte"; diff /tmp/main-Caddyfile /tmp/Caddyfile | head -5; fi
 
-# The box container image: the CAs written, the system's store updated, the Caddyfiles with the
-# console's certificate and the console's browser origin as the frame's parent.
-fresh; printf 'ANSIBLE_COMMIT=abc\nRELEASE=1.59.0\nIMAGE=container\n' > /etc/controlclaw/base-image
-if play -e "$(vars mitm)" && grep -q "private=True container=True" /tmp/decided \
+# The gate cannot be overridden by a var (review of PR 44, finding 1): the three ways.
+fresh
+if ! play -e "$(vars mitm)" -e cc_box_container_image=true && nothing_written && grep -q "decided from that file only" /tmp/play.log; then
+  pass "-e cc_box_container_image=true on a VM: refused, nothing written"
+else fail "-e cc_box_container_image=true on a VM: refused, nothing written"; fi
+fresh
+if play -e "$(vars mitm)" -e cc_console_private=true -e "{\"cc_console_ca\":$(j $D/ca.pem)}" && nothing_written && ! grep -q "cc-pages" /tmp/Caddyfile-mitm \
+  && [ ! -e /usr/local/share/ca-certificates/controlclaw-console.crt ]; then
+  pass "-e cc_console_private=true -e cc_console_ca=… on a VM: nothing written"
+else fail "-e cc_console_private=true -e cc_console_ca=… on a VM: nothing written"; fi
+fresh
+if ! play -e "$(vars mitm)" -e "{\"cc_base_image_marker\":{\"content\":\"$(printf 'IMAGE=container' | base64)\"}}" && nothing_written; then
+  pass "-e cc_base_image_marker=… on a VM: refused, nothing written"
+else fail "-e cc_base_image_marker=… on a VM: refused, nothing written"; fi
+fresh
+if play -e "$(vars mitm)" -e cc_pages_tls=true && ! grep -q "cc-pages" /tmp/Caddyfile-mitm /tmp/Caddyfile; then
+  pass "-e cc_pages_tls=true on a VM: the Caddyfiles keep ACME"
+else fail "-e cc_pages_tls=true on a VM: the Caddyfiles keep ACME"; fi
+
+# The box container image: the CAs written by name, never in the system's store; the pages key
+# root:caddy 0640 and the certificate written once; the Caddyfiles with no ACME, the frame's parent.
+fresh; container
+printf '{"vm_id":"v","cc_tls_key_pem":"KEY-1","cc_tls_cert_pem":"CERT-1"}' > /root/cc-ansible-vars.json; chmod 600 /root/cc-ansible-vars.json
+mkdir -p /usr/local/share/ca-certificates; cp $D/ca.pem /usr/local/share/ca-certificates/controlclaw-console.crt; update-ca-certificates >/dev/null 2>&1
+if play -e "$(vars mitm)" && grep -q "private=True container=True pages=True" /tmp/decided \
   && cmp -s <(printf '%s\n' "$CA") /etc/controlclaw/console-ca.pem && [ -s /etc/controlclaw/console-pages-ca.pem ] \
-  && [ -s /usr/local/share/ca-certificates/controlclaw-console.crt ] && [ -e /etc/ssl/certs/controlclaw-console.pem ]; then
-  pass "the container image: the CAs and the system's store"
-else fail "the container image: the CAs and the system's store"; tail -30 /tmp/play.log; fi
+  && [ ! -e /usr/local/share/ca-certificates/controlclaw-console.crt ] && [ ! -e /etc/ssl/certs/controlclaw-console.pem ] \
+  && ! grep -q "test callback CA" /etc/ssl/certs/ca-certificates.crt; then
+  pass "the container image: the CAs by name, out of the system's store (an earlier entry removed)"
+else fail "the container image: the CAs by name, out of the system's store (an earlier entry removed)"; fi
+if [ "$(stat -c '%U:%G %a' /etc/caddy/cc-pages.key)" = "root:caddy 640" ] && [ "$(stat -c '%U:%G %a' /etc/caddy/cc-pages.crt)" = "root:caddy 644" ] \
+  && grep -qx KEY-1 /etc/caddy/cc-pages.key && grep -qx CERT-1 /etc/caddy/cc-pages.crt; then
+  pass "the pages key root:caddy 0640, the certificate 0644"
+else fail "the pages key root:caddy 0640, the certificate 0644"; ls -la /etc/caddy; fi
+if ! grep -q cc_tls_key_pem /root/cc-ansible-vars.json && grep -q '"vm_id": "v"' /root/cc-ansible-vars.json && [ "$(stat -c %a /root/cc-ansible-vars.json)" = 600 ]; then
+  pass "the pages key is taken out of the first boot's vars file, which stays 0600"
+else fail "the pages key is taken out of the first boot's vars file, which stays 0600"; cat /root/cc-ansible-vars.json; fi
 if grep -q "tls /etc/caddy/cc-pages.crt /etc/caddy/cc-pages.key" /tmp/Caddyfile-mitm && grep -q "auto_https disable_certs" /tmp/Caddyfile-mitm \
-  && ! grep -q "cert_issuer" /tmp/Caddyfile-mitm && [ "$(grep -c 'tls /etc/caddy/cc-pages.crt' /tmp/Caddyfile)" = 2 ]; then
-  pass "the Caddyfiles serve the console's certificate, with no ACME"
-else fail "the Caddyfiles serve the console's certificate, with no ACME"; fi
+  && ! grep -q "cert_issuer" /tmp/Caddyfile-mitm && [ "$(grep -c 'tls /etc/caddy/cc-pages.crt' /tmp/Caddyfile)" = 2 ] \
+  && grep -q "tls /etc/caddy/cc-pages.crt" /tmp/Caddyfile-gbrain && ! grep -q "cert_issuer" /tmp/Caddyfile-gbrain; then
+  pass "the Caddyfiles (agent, firewall, brain) serve the console's certificate, with no ACME"
+else fail "the Caddyfiles (agent, firewall, brain) serve the console's certificate, with no ACME"; fi
 if grep -q "frame-ancestors 'self' http://localhost:3000\"" /tmp/Caddyfile; then
   pass "noVNC is framed by the console the owner opens"
-else fail "noVNC is framed by the console the owner opens"; grep -n "frame-ancestors 'self'" /tmp/Caddyfile; fi
+else fail "noVNC is framed by the console the owner opens"; fi
+if play -e "$(vars openclaw "" "" ',"cc_tls_cert_pem":"CERT-2","cc_tls_key_pem":"KEY-2"')" && grep -qx CERT-1 /etc/caddy/cc-pages.crt && grep -qx KEY-1 /etc/caddy/cc-pages.key; then
+  pass "the pages certificate is written once: the console renews it in place"
+else fail "the pages certificate is written once: the console renews it in place"; fi
 
-# An update: no PEM in the vars (cc-reprovision rebuilds them from update.conf); the files kept.
+# An update: no PEM in the vars; the files kept.
 if play -e '{"box_role":"openclaw","cc_console_relay_ip":"172.30.17.253","cc_console_browser_origin":"http://localhost:3000"}' \
   && grep -q "private=True" /tmp/decided && cmp -s <(printf '%s\n' "$CA") /etc/controlclaw/console-ca.pem && [ -s /etc/controlclaw/console-pages-ca.pem ]; then
-  pass "an update keeps the console's CA"
-else fail "an update keeps the console's CA"; tail -20 /tmp/play.log; fi
+  pass "an update keeps the console's CAs"
+else fail "an update keeps the console's CAs"; fi
+
+# CAs not limited to their one name, and settings of another shape (finding 2, 3): refused.
+for bad in wide-ca two-names-ca no-ip-exclusion-ca pages-ca; do
+  fresh; container
+  if ! play -e "$(vars mitm $D/$bad.pem)" && nothing_written && grep -q "is refused" /tmp/play.log; then
+    pass "callback CA $bad: refused, nothing written"
+  else fail "callback CA $bad: refused, nothing written"; fi
+done
+fresh; container
+if ! play -e "$(vars mitm $D/ca.pem $D/ca.pem)" && nothing_written; then
+  pass "a pages CA not limited to localhost: refused"
+else fail "a pages CA not limited to localhost: refused"; fi
+fresh; container
+if ! play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_pem\":$(python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read()+open(sys.argv[1]).read()))' $D/ca.pem)}" && nothing_written; then
+  pass "two certificates in the callback CA: refused"
+else fail "two certificates in the callback CA: refused"; fi
+for kv in 'cc_console_relay_ip=172.30.17.253;touch /tmp/x' 'cc_console_relay_ip=300.1.1.1' "cc_console_browser_origin=http://localhost:3000/x" '{"cc_console_browser_origin":"http://a b"}'; do
+  fresh; container
+  if ! play -e "$(vars mitm)" -e "$kv" && nothing_written && [ ! -e /tmp/x ]; then pass "refused: $kv"; else fail "refused: $kv"; fi
+done
+
+# A pages certificate only for .localhost names, and with its key (finding 5).
+fresh; container
+if ! play -e "$(vars openclaw)" -e vm_hostname=atlas.example.com && [ ! -e /etc/caddy/cc-pages.crt ]; then
+  pass "a pages certificate for a public name: refused"
+else fail "a pages certificate for a public name: refused"; fi
+fresh; container
+if ! play -e "$(vars openclaw "" "" ',"cc_tls_key_pem":""')" && [ ! -e /etc/caddy/cc-pages.crt ]; then
+  pass "a pages certificate without its key: refused"
+else fail "a pages certificate without its key: refused"; fi
 
 # No CA at all on the container image: a console with a public address. Nothing of this.
-fresh; printf 'IMAGE=container\n' > /etc/controlclaw/base-image
-if play -e '{"box_role":"openclaw"}' && grep -q "private=False container=True" /tmp/decided && [ ! -e /etc/controlclaw/console-ca.pem ] \
+fresh; container
+if play -e '{"box_role":"openclaw"}' && grep -q "private=False container=True pages=False" /tmp/decided && nothing_written \
   && grep -q "frame-ancestors 'self' https://console.controlclaw.internal\"" /tmp/Caddyfile; then
   pass "a container box of a public console is as before"
-else fail "a container box of a public console is as before"; tail -20 /tmp/play.log; fi
+else fail "a container box of a public console is as before"; fi
 
-# A console with a public address and .localhost pages: no callback CA, but the pages CA.
-fresh; printf 'IMAGE=container\n' > /etc/controlclaw/base-image
-if play -e "{\"box_role\":\"openclaw\",\"cc_console_pages_ca_pem\":$(printf '%s' "$CA" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')}" \
-  && grep -q "private=False container=True" /tmp/decided && [ ! -e /etc/controlclaw/console-ca.pem ] && [ -s /etc/controlclaw/console-pages-ca.pem ]; then
+# A public callback with .localhost pages: no callback CA, the pages CA, the certificate.
+fresh; container
+if play -e "{\"box_role\":\"openclaw\",\"cc_console_pages_ca_pem\":$(j $D/pages-ca.pem),\"cc_tls_cert_pem\":\"CERT-1\",\"cc_tls_key_pem\":\"KEY-1\"}" \
+  && grep -q "private=False container=True pages=True" /tmp/decided && [ ! -e /etc/controlclaw/console-ca.pem ] && [ -s /etc/controlclaw/console-pages-ca.pem ]; then
   pass "public callback with .localhost pages: the pages CA alone"
-else fail "public callback with .localhost pages: the pages CA alone"; tail -20 /tmp/play.log; fi
+else fail "public callback with .localhost pages: the pages CA alone"; fi
+
+# The relay must be reached by the firewall's default route's interface, its outside network (review of
+# PR 909, finding 5). Here the default route is the container's eth0; a second interface stands for
+# the agents' network.
+fresh; container
+if play -e "$(vars mitm)" && grep -q "private=True" /tmp/decided; then
+  pass "a relay reached by the default route's interface: taken"
+else fail "a relay reached by the default route's interface: taken"; fi
+ip link add ccagents type dummy 2>/dev/null; ip addr add 10.99.0.1/24 dev ccagents 2>/dev/null; ip link set ccagents up
+fresh; container
+if ! play -e "$(vars mitm)" -e cc_console_relay_ip=10.99.0.253 && grep -q "never the agents' network" /tmp/play.log; then
+  pass "a relay reached by another interface (the agents' network): refused"
+else fail "a relay reached by another interface (the agents' network): refused"; fi
+ip link del ccagents 2>/dev/null
 
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

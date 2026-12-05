@@ -5,15 +5,34 @@
 # CA. The console passes:
 #
 #   cc_console_ca_pem          the callback CA, constrained to console.controlclaw.internal
-#   cc_console_pages_ca_pem    the pages CA, constrained to localhost (the firewall checks its agents' pages with it)
+#   cc_console_pages_ca_pem    the pages CA, constrained to localhost (a box checks its own .localhost
+#                              certificate with it, and the firewall its agents')
 #   cc_console_relay_ip        the relay's address on the organization's outside network (the firewall's proxy dials it)
 #   cc_console_browser_origin  the console in the owner's browser (links back, the noVNC frame)
-#   cc_tls_cert_pem, cc_tls_key_pem   this box's certificate for its .localhost pages (caddy.yml)
+#   cc_tls_cert_pem, cc_tls_key_pem   this box's certificate for its .localhost pages (caddy-pages.yml)
 #
-# All of it is used only on the box container image: /etc/controlclaw/base-image says IMAGE=container.
-# That file is read here, never taken from a var (controlclaw_in_container is a var, and the vars
-# file could set it). A VM has no such file and ignores every one of these vars. The Rust that reads
-# the CA files checks the same file again, and refuses a CA that is not constrained to its one name.
+# THE GATE. All of it is used only on the box container image: /etc/controlclaw/base-image has the
+# line IMAGE=container. Every task, template and unit that acts on these vars reads that file itself,
+# inline (`lookup('ansible.builtin.file', ...)`), never a fact or a var: extra vars beat `set_fact`
+# and `register`, so a decided fact could be overridden, an inline lookup cannot. The facts below are
+# for reading only, and the assert stops a run whose facts were overridden to say otherwise. A cloud
+# VM has that file too (its base image's provenance), without the IMAGE=container line, and ignores
+# every one of these vars. The Rust that reads the CA files checks the same
+# file again, and refuses a CA that is not constrained to its one name.
+#
+# THE CAs. Each is refused here unless it is one CA certificate whose name constraint (critical)
+# permits exactly one name (console.controlclaw.internal, or localhost), and with it the names under
+# it, as a name constraint always does, and excludes every IPv4
+# and IPv6 address, read with openssl. Neither goes in the system's store: nothing that trusts the
+# system's store calls the console (the first boot's progress reporter is given the file, git never
+# talks to the console, the vm-agent and the firewall agent take the file by name), so apt, curl,
+# git and cc-proxy never trust them. An entry an earlier run of this role put there is removed.
+#
+# STICKY, ON PURPOSE. A box that got the callback CA keeps calling the console on its private name:
+# on an update the vars carry no PEM, and the files on disk are read back. A box made with the public
+# address stays public. The relay's address is kept in update.conf as it was given: the console
+# keeps the relay at the same address on the organization's outside network (.253) for as long as
+# that network lives, and a box whose network was made again is made again with it.
 
 - name: Read the base image marker (the box container image says IMAGE=container)
   ansible.builtin.slurp:
@@ -21,11 +40,19 @@
   register: cc_base_image_marker
   failed_when: false
 
-- name: Decide whether this box is the box container image
+- name: Decide whether this box is the box container image (for reading; acting tasks read the file)
   ansible.builtin.set_fact:
     cc_box_container_image: >-
-      {{ (cc_base_image_marker.content | default('') | b64decode).splitlines()
-         | map('trim') | select('match', '^IMAGE=["\x27]?container["\x27]?$') | list | length > 0 }}
+      {{ (cc_base_image_marker.content | default('') | b64decode) is search('(?m)^IMAGE=container$') }}
+
+- name: The gate is the marker file, never a var
+  ansible.builtin.assert:
+    that:
+      - (cc_box_container_image | bool) == ((lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$'))
+    fail_msg: >-
+      cc_box_container_image says {{ cc_box_container_image }}, but /etc/controlclaw/base-image says
+      otherwise. It is decided from that file only, never from a var.
+    quiet: true
 
 # On an update the vars carry no PEM (cc-reprovision rebuilds them from update.conf): the files the
 # first run wrote are what this box keeps using.
@@ -37,7 +64,7 @@
     - /etc/controlclaw/console-pages-ca.pem
   register: cc_console_cas_on_disk
   failed_when: false
-  when: cc_box_container_image | bool
+  when: (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
 
 - name: The console's CAs, from the vars or from this box
   ansible.builtin.set_fact:
@@ -47,11 +74,12 @@
     cc_console_pages_ca: >-
       {{ cc_console_pages_ca_pem | default('', true)
          or ((cc_console_cas_on_disk.results | default([]))[1].content | default('') | b64decode) }}
-  when: cc_box_container_image | bool
+  when: (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
 
-- name: Decide whether this box calls a console with nothing public
+- name: Decide whether this box calls a console with nothing public, and trusts its pages CA (for reading)
   ansible.builtin.set_fact:
     cc_console_private: "{{ cc_box_container_image | bool and (cc_console_ca | default('') | trim | length > 0) }}"
+    cc_console_pages: "{{ cc_box_container_image | bool and (cc_console_pages_ca | default('') | trim | length > 0) }}"
 
 - name: Say that the private console's vars are ignored on a box that is not the container image
   ansible.builtin.debug:
@@ -60,42 +88,131 @@
       this box ignores it and calls {{ controlclaw_url | default(config_api_url | default('the console')) }} as given.
   when: not cc_box_container_image | bool and cc_console_ca_pem | default('') | length > 0
 
-- name: The console's callback CA, for this box's own clients
+# --- The CAs: exactly their one name, every address excluded ----------------------------------
+
+- name: Read the callback CA's constraints
+  ansible.builtin.command:
+    cmd: openssl x509 -noout -ext basicConstraints,nameConstraints
+    stdin: "{{ cc_console_ca | trim }}"
+  register: cc_console_ca_ext
+  changed_when: false
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_console_ca | default('') | trim | length > 0
+
+- name: Refuse a callback CA that is not limited to console.controlclaw.internal
+  ansible.builtin.assert:
+    that:
+      - (cc_console_ca | trim | regex_findall('-----BEGIN CERTIFICATE-----') | length) == 1
+      - >-
+        cc_console_ca_ext.stdout is search('Basic Constraints: critical\s+CA:TRUE')
+      - >-
+        cc_console_ca_ext.stdout is search('Name Constraints: critical\s+Permitted:\s+DNS:console\.controlclaw\.internal\s+Excluded:\s+IP:0\.0\.0\.0/0\.0\.0\.0\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\s*$')
+    fail_msg: >-
+      The console's callback CA must be one CA certificate whose critical name constraint permits
+      console.controlclaw.internal alone and excludes every IP address. This one is refused, and
+      nothing of it is written.
+    quiet: true
+  when: cc_console_ca_ext is not skipped
+
+- name: Read the pages CA's constraints
+  ansible.builtin.command:
+    cmd: openssl x509 -noout -ext basicConstraints,nameConstraints
+    stdin: "{{ cc_console_pages_ca | trim }}"
+  register: cc_console_pages_ca_ext
+  changed_when: false
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_console_pages_ca | default('') | trim | length > 0
+
+- name: Refuse a pages CA that is not limited to localhost
+  ansible.builtin.assert:
+    that:
+      - (cc_console_pages_ca | trim | regex_findall('-----BEGIN CERTIFICATE-----') | length) == 1
+      - >-
+        cc_console_pages_ca_ext.stdout is search('Basic Constraints: critical\s+CA:TRUE')
+      - >-
+        cc_console_pages_ca_ext.stdout is search('Name Constraints: critical\s+Permitted:\s+DNS:localhost\s+Excluded:\s+IP:0\.0\.0\.0/0\.0\.0\.0\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\s*$')
+    fail_msg: >-
+      The console's pages CA must be one CA certificate whose critical name constraint permits
+      localhost (and the names under it) alone and excludes every IP address. This one is refused, and
+      nothing of it is written.
+    quiet: true
+  when: cc_console_pages_ca_ext is not skipped
+
+# --- The settings' shapes: they go into units, a Caddyfile and update.conf ----------------------
+
+- name: Refuse a relay address or a browser origin of another shape
+  ansible.builtin.assert:
+    that:
+      - cc_console_relay_ip | default('') == '' or cc_console_relay_ip is match('^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$')
+      - cc_console_browser_origin | default('') == '' or cc_console_browser_origin is match('^https?://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$')
+    fail_msg: "cc_console_relay_ip must be an IPv4 address, and cc_console_browser_origin an http(s) origin with no path."
+    quiet: true
+  when: (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+
+# --- The files ----------------------------------------------------------------------------------
+
+- name: The console's callback CA, for this box's own clients (by name, never the system's store)
   ansible.builtin.copy:
     dest: /etc/controlclaw/console-ca.pem
     content: "{{ cc_console_ca | trim }}\n"
     owner: root
     group: root
     mode: '0644'
-  when: cc_console_private | bool
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_console_ca | default('') | trim | length > 0
 
-# The first boot's progress reports (Python) and git trust the system's store. The CA can vouch for
-# console.controlclaw.internal only; the proxy keeps it out of the roots it checks other sites with.
-- name: The console's callback CA in the system's store
-  ansible.builtin.copy:
-    dest: /usr/local/share/ca-certificates/controlclaw-console.crt
-    content: "{{ cc_console_ca | trim }}\n"
-    owner: root
-    group: root
-    mode: '0644'
-  register: cc_console_ca_store
-  when: cc_console_private | bool
-
-- name: Update the system's store
-  ansible.builtin.command: update-ca-certificates
-  when: cc_console_private | bool and cc_console_ca_store is changed
-
-- name: The console's pages CA (the firewall's calls to its agents by name, an agent's check of its own)
+- name: The console's pages CA (an agent's check of its own .localhost certificate, the firewall's of its agents')
   ansible.builtin.copy:
     dest: /etc/controlclaw/console-pages-ca.pem
     content: "{{ cc_console_pages_ca | trim }}\n"
     owner: root
     group: root
     mode: '0644'
-  when: cc_box_container_image | bool and cc_console_pages_ca | default('') | trim | length > 0
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - cc_console_pages_ca | default('') | trim | length > 0
 
-# The pages CA also comes with `.localhost` pages on a console that has a public address: the box
-# checks its own name's certificate, and the firewall calls its agents by those names.
-- name: Decide whether this box trusts the console's pages CA
-  ansible.builtin.set_fact:
-    cc_console_pages: "{{ cc_box_container_image | bool and (cc_console_pages_ca | default('') | trim | length > 0) }}"
+# An earlier run of this role (PR 44 before its review) put the callback CA in the system's store.
+- name: The console's CA out of the system's store
+  ansible.builtin.file:
+    path: /usr/local/share/ca-certificates/controlclaw-console.crt
+    state: absent
+  register: cc_console_ca_store
+
+- name: Update the system's store
+  ansible.builtin.command: update-ca-certificates --fresh
+  when: cc_console_ca_store is changed
+
+# --- The relay on the firewall's outside network ---------------------------------------------------
+# The proxy accepts the relay's address only on the subnet of the interface its default route leaves
+# by, which Docker makes the organization's outside network (the agents' network is internal, with no
+# gateway). Checked here too: the relay is reached by that interface, never by the agents' network.
+
+- name: Read the firewall's default route and the relay's route
+  ansible.builtin.shell: |
+    set -eu
+    dev() { awk '{for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit }}'; }
+    d="$(ip -4 route show default | dev)"
+    r="$(ip -4 route get {{ cc_console_relay_ip | quote }} | dev)"
+    echo "default=${d:-none} relay=${r:-none}"
+    [ -n "$d" ] && [ "$d" = "$r" ] && echo same || echo different
+  register: cc_console_relay_route
+  changed_when: false
+  when:
+    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
+    - box_role == 'mitm'
+    - cc_console_relay_ip | default('') | length > 0
+
+- name: Refuse a relay that is not reached by the default route's interface (the outside network)
+  ansible.builtin.assert:
+    that:
+      - cc_console_relay_route.stdout_lines | last == 'same'
+    fail_msg: >-
+      The relay {{ cc_console_relay_ip }} is not reached by the interface this firewall's default route
+      leaves by ({{ cc_console_relay_route.stdout_lines | first }}): it must be on the organization's
+      outside network, never the agents' network.
+    quiet: true
+  when: cc_console_relay_route is not skipped
