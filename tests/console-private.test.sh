@@ -108,6 +108,13 @@ if play -e '{"box_role":"openclaw","cc_console_relay_ip":"172.30.17.253","cc_con
   pass "an update keeps the console's CAs"
 else fail "an update keeps the console's CAs"; fi
 
+# The CAs the console itself makes (apps/saas/app/(vm)/lib/docker/console-ca.ts, @peculiar/x509): taken.
+fresh; container
+if play -e "$(vars mitm $D/console-made-callback-ca.pem $D/console-made-pages-ca.pem)" && grep -q "private=True" /tmp/decided \
+  && [ "$(cat $D/console-made-callback-ca.pem)" = "$(cat /etc/controlclaw/console-ca.pem)" ]; then
+  pass "the CAs the console makes: taken"
+else fail "the CAs the console makes: taken"; fi
+
 # CAs not limited to their one name, and settings of another shape (finding 2, 3): refused.
 for bad in wide-ca two-names-ca no-ip-exclusion-ca pages-ca; do
   fresh; container
