@@ -86,6 +86,16 @@ browser_cdp_port: 9222
 browser_vnc_port: 5900
 browser_novnc_port: 6080
 
+# Remote access with Tailscale on a self-hosted console (controlclaw apps/saas/docs/features/tailscale.md).
+# The console sets cc_tailnet_serve for a box on its own Docker only; it takes effect on the box
+# container image only (IMAGE=container). Off: no Serve site, no forwarded-header trust, no Tailscale
+# on a firewall, and the helper refuses `serve`, as before this existed.
+cc_tailnet_serve: false
+# Where Caddy serves a box's pages for its tailnet name: a Unix socket in a folder only Caddy and root
+# can open (tailscaled is root; the agent runs as controlclaw and cannot).
+tailnet_serve_dir: /run/controlclaw-serve
+tailnet_serve_socket: "{{ tailnet_serve_dir }}/pages.sock"
+
 # The virtual screen. One value: the script sizes Xvfb and the Chrome window from it, so they
 # cannot drift apart and leave a border of dead space around the window.
 browser_screen_geometry: "1280x800"
