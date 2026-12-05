@@ -92,4 +92,10 @@
     owner: root
     group: root
     mode: '0644'
-  when: cc_console_private | bool and cc_console_pages_ca | default('') | trim | length > 0
+  when: cc_box_container_image | bool and cc_console_pages_ca | default('') | trim | length > 0
+
+# The pages CA also comes with `.localhost` pages on a console that has a public address: the box
+# checks its own name's certificate, and the firewall calls its agents by those names.
+- name: Decide whether this box trusts the console's pages CA
+  ansible.builtin.set_fact:
+    cc_console_pages: "{{ cc_box_container_image | bool and (cc_console_pages_ca | default('') | trim | length > 0) }}"

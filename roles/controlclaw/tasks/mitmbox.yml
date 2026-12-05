@@ -547,8 +547,10 @@
       # CA for the calls to this firewall's agents by their .localhost names, and the console in the
       # owner's browser for the links on this firewall's pages.
       Environment=CC_CONTROL_PLANE_CA=/etc/controlclaw/console-ca.pem
-      Environment=CC_AGENT_PAGES_CA=/etc/controlclaw/console-pages-ca.pem
       Environment=CONSOLE_BROWSER_ORIGIN={{ cc_console_browser_origin | default('') }}
+      {% endif %}
+      {% if cc_console_pages | default(false) | bool %}
+      Environment=CC_AGENT_PAGES_CA=/etc/controlclaw/console-pages-ca.pem
       {% endif %}
       # App integrations (tasks/connector.yml): the runtime on loopback, its admin token from the
       # root-owned env file (systemd reads it; CONNECTOR_ADMIN_TOKEN is in it), and the gate the

@@ -67,4 +67,11 @@ if play -e '{"box_role":"openclaw"}' && grep -q "private=False container=True" /
   pass "a container box of a public console is as before"
 else fail "a container box of a public console is as before"; tail -20 /tmp/play.log; fi
 
+# A console with a public address and .localhost pages: no callback CA, but the pages CA.
+fresh; printf 'IMAGE=container\n' > /etc/controlclaw/base-image
+if play -e "{\"box_role\":\"openclaw\",\"cc_console_pages_ca_pem\":$(printf '%s' "$CA" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')}" \
+  && grep -q "private=False container=True" /tmp/decided && [ ! -e /etc/controlclaw/console-ca.pem ] && [ -s /etc/controlclaw/console-pages-ca.pem ]; then
+  pass "public callback with .localhost pages: the pages CA alone"
+else fail "public callback with .localhost pages: the pages CA alone"; tail -20 /tmp/play.log; fi
+
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

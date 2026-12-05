@@ -183,8 +183,10 @@
       # A console with nothing public (console-private.yml): its CA, for its private name only. The
       # agent checks again that this is the box container image and that the CA is constrained.
       Environment=CC_CONTROL_PLANE_CA=/etc/controlclaw/console-ca.pem
-      # Its pages CA: before it reports ready the agent checks that its own .localhost name serves
-      # a valid certificate, which comes from that CA.
+      {% endif %}
+      {% if cc_console_pages | default(false) | bool %}
+      # The console's pages CA: before it reports ready the agent checks that its own .localhost
+      # name serves a valid certificate, which comes from that CA.
       Environment=CC_AGENT_PAGES_CA=/etc/controlclaw/console-pages-ca.pem
       {% endif %}
       {% if mitm_box_private_ip is defined and mitm_box_private_ip | length > 0 %}
