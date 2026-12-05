@@ -23,7 +23,8 @@
 # THE CAs. Each is refused here unless it is one CA certificate whose name constraint (critical)
 # permits exactly one name (console.controlclaw.internal, or localhost), and with it the names under
 # it, as a name constraint always does, and excludes every IPv4
-# and IPv6 address, read with openssl. Neither goes in the system's store: nothing that trusts the
+# and IPv6 address, read from the certificate's DER by files/cc-console-ca-check, and the file is
+# written by openssl from the bytes checked. Neither goes in the system's store: nothing that trusts the
 # system's store calls the console (the first boot's progress reporter is given the file, git never
 # talks to the console, the vm-agent and the firewall agent take the file by name), so apt, curl,
 # git and cc-proxy never trust them. An entry an earlier run of this role put there is removed.
@@ -88,98 +89,53 @@
       this box ignores it and calls {{ controlclaw_url | default(config_api_url | default('the console')) }} as given.
   when: not cc_box_container_image | bool and cc_console_ca_pem | default('') | length > 0
 
-# --- The CAs: exactly their one name, every address excluded ----------------------------------
-
-- name: Read the callback CA's constraints
-  ansible.builtin.command:
-    # The constraints, then the certificate printed again: what is written is what was checked.
-    cmd: openssl x509 -ext basicConstraints,nameConstraints
-    stdin: "{{ cc_console_ca | trim }}"
-  register: cc_console_ca_ext
-  changed_when: false
-  when:
-    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
-    - cc_console_ca | default('') | trim | length > 0
-
-- name: Refuse a callback CA that is not limited to console.controlclaw.internal
-  ansible.builtin.assert:
-    that:
-      # One block of any label: OpenSSL's reader (Python's) also takes TRUSTED and X509 CERTIFICATE.
-      - (cc_console_ca | trim | regex_findall('-----BEGIN ') | length) == 1
-      - (cc_console_ca | trim) is match('-----BEGIN CERTIFICATE-----')
-      - >-
-        cc_console_ca_ext.stdout is search('Basic Constraints: critical\s+CA:TRUE')
-      - >-
-        cc_console_ca_ext.stdout is search('Name Constraints: critical\s+Permitted:\s+DNS:console\.controlclaw\.internal\s+Excluded:\s+IP:0\.0\.0\.0/0\.0\.0\.0\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\s*-----BEGIN CERTIFICATE-----')
-    fail_msg: >-
-      The console's callback CA must be one CA certificate whose critical name constraint permits
-      console.controlclaw.internal alone and excludes every IP address. This one is refused, and
-      nothing of it is written.
-    quiet: true
-  when: cc_console_ca_ext is not skipped
-
-- name: Read the pages CA's constraints
-  ansible.builtin.command:
-    # The constraints, then the certificate printed again: what is written is what was checked.
-    cmd: openssl x509 -ext basicConstraints,nameConstraints
-    stdin: "{{ cc_console_pages_ca | trim }}"
-  register: cc_console_pages_ca_ext
-  changed_when: false
-  when:
-    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
-    - cc_console_pages_ca | default('') | trim | length > 0
-
-- name: Refuse a pages CA that is not limited to localhost
-  ansible.builtin.assert:
-    that:
-      # One block of any label: OpenSSL's reader (Python's) also takes TRUSTED and X509 CERTIFICATE.
-      - (cc_console_pages_ca | trim | regex_findall('-----BEGIN ') | length) == 1
-      - (cc_console_pages_ca | trim) is match('-----BEGIN CERTIFICATE-----')
-      - >-
-        cc_console_pages_ca_ext.stdout is search('Basic Constraints: critical\s+CA:TRUE')
-      - >-
-        cc_console_pages_ca_ext.stdout is search('Name Constraints: critical\s+Permitted:\s+DNS:localhost\s+Excluded:\s+IP:0\.0\.0\.0/0\.0\.0\.0\s+IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\s*-----BEGIN CERTIFICATE-----')
-    fail_msg: >-
-      The console's pages CA must be one CA certificate whose critical name constraint permits
-      localhost (and the names under it) alone and excludes every IP address. This one is refused, and
-      nothing of it is written.
-    quiet: true
-  when: cc_console_pages_ca_ext is not skipped
-
 # --- The settings' shapes: they go into units, a Caddyfile and update.conf ----------------------
 
 - name: Refuse a relay address or a browser origin of another shape
   ansible.builtin.assert:
     that:
-      - cc_console_relay_ip | default('') == '' or cc_console_relay_ip is match('^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$')
-      - cc_console_browser_origin | default('') == '' or cc_console_browser_origin is match('^https?://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$')
+      - cc_console_relay_ip | default('') == '' or cc_console_relay_ip is match('^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\Z')
+      - cc_console_browser_origin | default('') == '' or cc_console_browser_origin is match('^https?://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?\Z')
     fail_msg: "cc_console_relay_ip must be an IPv4 address, and cc_console_browser_origin an http(s) origin with no path."
     quiet: true
   when: (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
 
-# --- The files ----------------------------------------------------------------------------------
+# --- The CAs: exactly their one name, every address excluded ----------------------------------
+# One task: cc-console-ca-check reads each PEM and its certificate's DER field by field (never
+# openssl's printed text), exits 1 unless it is one CERTIFICATE block whose extensions are the ones
+# the console makes, and only then prints the DER it checked, which openssl writes out. Both are
+# checked before either file is replaced. The exit code decides: no registered var sits between the
+# check and the write, so none can be overridden to pass something else (second review of Ansible
+# PR 44, finding 1). The PEMs come in the environment, never on a command line.
 
-- name: The console's callback CA, for this box's own clients (by name, never the system's store)
-  ansible.builtin.copy:
-    dest: /etc/controlclaw/console-ca.pem
-    content: "{{ cc_console_ca_ext.stdout | regex_search('-----BEGIN CERTIFICATE-----[\\s\\S]*?-----END CERTIFICATE-----') }}\n"
-    owner: root
-    group: root
-    mode: '0644'
+- name: The console's CAs, checked and written by openssl (for this box's own clients, never the system's store)
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      check={{ (role_path ~ '/files/cc-console-ca-check') | quote }}
+      tmp="$(mktemp -d /etc/controlclaw/.cc-ca.XXXXXX)"
+      trap 'rm -rf "$tmp"' EXIT
+      for kind in callback pages; do
+        if [ "$kind" = callback ]; then pem="${CC_CALLBACK_CA:-}"; else pem="${CC_PAGES_CA:-}"; fi
+        [ -n "$pem" ] || continue
+        printf '%s\n' "$pem" | python3 -I "$check" "$kind" | openssl x509 -inform DER -out "$tmp/$kind"
+        chown root:root "$tmp/$kind"
+        chmod 0644 "$tmp/$kind"
+      done
+      for kind in callback pages; do
+        [ -e "$tmp/$kind" ] || continue
+        if [ "$kind" = callback ]; then dest=/etc/controlclaw/console-ca.pem; else dest=/etc/controlclaw/console-pages-ca.pem; fi
+        if cmp -s "$tmp/$kind" "$dest"; then echo "kept $kind"; else mv "$tmp/$kind" "$dest"; echo "written $kind"; fi
+      done
+  environment:
+    CC_CALLBACK_CA: "{{ cc_console_ca | default('') | trim }}"
+    CC_PAGES_CA: "{{ cc_console_pages_ca | default('') | trim }}"
+  register: cc_console_ca_write
+  changed_when: "cc_console_ca_write.stdout is search('written')"
   when:
     - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
-    - cc_console_ca | default('') | trim | length > 0
-
-- name: The console's pages CA (an agent's check of its own .localhost certificate, the firewall's of its agents')
-  ansible.builtin.copy:
-    dest: /etc/controlclaw/console-pages-ca.pem
-    content: "{{ cc_console_pages_ca_ext.stdout | regex_search('-----BEGIN CERTIFICATE-----[\\s\\S]*?-----END CERTIFICATE-----') }}\n"
-    owner: root
-    group: root
-    mode: '0644'
-  when:
-    - (lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$')
-    - cc_console_pages_ca | default('') | trim | length > 0
+    - (cc_console_ca | default('') | trim | length > 0) or (cc_console_pages_ca | default('') | trim | length > 0)
 
 # An earlier run of this role (PR 44 before its review) put the callback CA in the system's store.
 - name: The console's CA out of the system's store

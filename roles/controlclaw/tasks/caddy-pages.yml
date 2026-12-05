@@ -14,7 +14,7 @@
     that:
       - cc_tls_cert_pem | default('') | length > 0
       - cc_tls_key_pem | default('') | length > 0
-      - vm_hostname | default('') is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.localhost$')
+      - vm_hostname | default('') is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.localhost\Z')
     fail_msg: >-
       A pages certificate from the console comes with its key, for a name under .localhost only.
       ({{ vm_hostname | default('no name') }}): nothing is written, and Caddy keeps its issuers.
@@ -86,4 +86,4 @@
     cc_pages_tls: >-
       {{ ((lookup('ansible.builtin.file', '/etc/controlclaw/base-image', errors='ignore') or '') is search('(?m)^IMAGE=container$'))
          and (cc_pages_files.results | map(attribute='stat.exists') | min)
-         and (vm_hostname | default('') is search('\.localhost$')) }}
+         and (vm_hostname | default('') is search('\.localhost\Z')) }}

@@ -116,7 +116,7 @@ if play -e "$(vars mitm $D/console-made-callback-ca.pem $D/console-made-pages-ca
 else fail "the CAs the console makes: taken"; fi
 
 # CAs not limited to their one name, and settings of another shape (finding 2, 3): refused.
-for bad in wide-ca two-names-ca no-ip-exclusion-ca pages-ca; do
+for bad in wide-ca two-names-ca no-ip-exclusion-ca pages-ca crafted-name-ca; do
   fresh; container
   if ! play -e "$(vars mitm $D/$bad.pem)" && nothing_written && grep -q "is refused" /tmp/play.log; then
     pass "callback CA $bad: refused, nothing written"
@@ -143,15 +143,30 @@ fresh; container
 if ! play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_pem\":$(python3 -c 'import json,sys;print(json.dumps("a note\n"+open(sys.argv[1]).read()))' $D/ca.pem)}" && nothing_written; then
   pass "text before the callback CA's block: refused"
 else fail "text before the callback CA's block: refused"; fi
-# What is written is the certificate openssl printed again, never the var's bytes: text after the
-# block is dropped.
+# Text after the block: refused too (one block, nothing before or after it).
 fresh; container
-if play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_pem\":$(python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read()+"trailing text\n"))' $D/ca.pem)}" \
-  && [ "$(grep -c BEGIN /etc/controlclaw/console-ca.pem)" = 1 ] && ! grep -q trailing /etc/controlclaw/console-ca.pem \
-  && cmp -s <(openssl x509 -in $D/ca.pem) /etc/controlclaw/console-ca.pem; then
-  pass "the callback CA written as openssl printed it: text after it dropped"
-else fail "the callback CA written as openssl printed it: text after it dropped"; fi
-for kv in 'cc_console_relay_ip=172.30.17.253;touch /tmp/x' 'cc_console_relay_ip=300.1.1.1' "cc_console_browser_origin=http://localhost:3000/x" '{"cc_console_browser_origin":"http://a b"}'; do
+if ! play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_pem\":$(python3 -c 'import json,sys;print(json.dumps(open(sys.argv[1]).read()+"trailing text\n"))' $D/ca.pem)}" && nothing_written; then
+  pass "text after the callback CA's block: refused"
+else fail "text after the callback CA's block: refused"; fi
+# Second review of Ansible PR 44, finding 1. crafted-name-ca.pem's one permitted DNS name is
+# "console.controlclaw.internal", newlines, the two Excluded lines openssl prints, and wide-ca.pem
+# whole: openssl prints text the old regex took, and the old copy wrote the inner, unconstrained CA.
+# It is refused above (the loop). Here: what is written is openssl's own output of the checked
+# certificate, and a registered var given as an extra var (which beats `register`) changes nothing.
+fresh; container
+crafted=$(python3 -c 'import json,sys;t=open(sys.argv[1]).read().strip();print(json.dumps({"stdout":"X509v3 Basic Constraints: critical\n    CA:TRUE\nX509v3 Name Constraints: critical\n    Permitted:\n      DNS:console.controlclaw.internal\n    Excluded:\n      IP:0.0.0.0/0.0.0.0\n      IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\n"+t,"stdout_lines":["written"],"rc":0,"failed":False}))' $D/wide-ca.pem)
+if play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca_ext\":$crafted,\"cc_console_pages_ca_ext\":$crafted,\"cc_console_ca_write\":$crafted}" \
+  && cmp -s <(openssl x509 -in $D/ca.pem) /etc/controlclaw/console-ca.pem && cmp -s <(openssl x509 -in $D/pages-ca.pem) /etc/controlclaw/console-pages-ca.pem \
+  && ! grep -q "$(sed -n 2p $D/wide-ca.pem)" /etc/controlclaw/console-*.pem; then
+  pass "registered vars given as extra vars: the files are openssl's output of the checked CAs"
+else fail "registered vars given as extra vars: the files are openssl's output of the checked CAs"; fi
+fresh; container
+if ! play -e "$(vars mitm $D/ca.pem $D/pages-ca.pem)" -e "{\"cc_console_ca\":$(j $D/wide-ca.pem)}" && nothing_written; then
+  pass "-e cc_console_ca=<an unconstrained CA> with a good cc_console_ca_pem: refused, nothing written"
+else fail "-e cc_console_ca=<an unconstrained CA> with a good cc_console_ca_pem: refused, nothing written"; fi
+# Finding 2 of the same review: a trailing newline is another shape too (\Z, not $).
+for kv in 'cc_console_relay_ip=172.30.17.253;touch /tmp/x' 'cc_console_relay_ip=300.1.1.1' "cc_console_browser_origin=http://localhost:3000/x" '{"cc_console_browser_origin":"http://a b"}' \
+  '{"cc_console_relay_ip":"172.30.17.253\n"}' '{"cc_console_browser_origin":"http://localhost:3000\n"}'; do
   fresh; container
   if ! play -e "$(vars mitm)" -e "$kv" && nothing_written && [ ! -e /tmp/x ]; then pass "refused: $kv"; else fail "refused: $kv"; fi
 done
@@ -165,6 +180,11 @@ fresh; container
 if ! play -e "$(vars openclaw "" "" ',"cc_tls_key_pem":""')" && [ ! -e /etc/caddy/cc-pages.crt ]; then
   pass "a pages certificate without its key: refused"
 else fail "a pages certificate without its key: refused"; fi
+
+fresh; container
+if ! play -e "$(vars openclaw)" -e '{"vm_hostname":"atlas.localhost\n"}' && [ ! -e /etc/caddy/cc-pages.crt ]; then
+  pass "a pages certificate for a name with a trailing newline: refused"
+else fail "a pages certificate for a name with a trailing newline: refused"; fi
 
 # No CA at all on the container image: a console with a public address. Nothing of this.
 fresh; container
