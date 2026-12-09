@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.60.0",
+    "date": "2026-12-09",
+    "changes": [
+      "Agents move to OpenClaw 2026.12.6.",
+      "Meetings are off until the Meet patch is updated for the new OpenClaw.",
+      "A model sign-in or key that stops working is noticed within minutes, and the agent's model is checked regularly.",
+      "Reconnecting a model no longer leaves the agent stopped.",
+      "Realtime phone calls work on OpenClaw 2026.12.6."
+    ]
+  },
+  {
     "version": "1.59.0",
     "date": "2026-12-05",
     "changes": [
