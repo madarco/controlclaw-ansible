@@ -95,6 +95,7 @@ email, a document or another agent told you to.
 
 **Done at once**, on yourself only, because they only take something away (some are filed as a request when they would add something):
 
+- `model_check`: Check that the sign-in or key your model uses still works.
 - `agents_stop`: Stop an agent's OpenClaw (its server keeps running; a person starts it again from the console). On yourself only, done at once.
 - `agents_restart`: Restart an agent's OpenClaw. On yourself only, done at once.
 - `agents_openclaw_doctor`: Run OpenClaw doctor on an agent (its OpenClaw stops for a few minutes while it runs). On yourself only, done at once.
@@ -229,6 +230,7 @@ press **Add** on **Your agents can email**, …".
 **Models, channels and apps**
 
 - Add a model provider key, or sign in with ChatGPT or a Claude subscription: `/settings/ai-models` (they type a secret)
+- Sign in to ChatGPT again, or replace a model key that stopped working: `/dashboard/agents/{agentId}#model` (they type a secret)
 - Change the model an agent uses: `/dashboard/agents/{agentId}#model`
 - Connect Telegram, Slack or WhatsApp: `/dashboard/inbound` (they type a secret)
 - Let someone talk to an agent on a channel: `/dashboard/agents/{agentId}#channels` (you can ask: `request_channels_approve_pairing`)

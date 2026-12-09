@@ -615,8 +615,8 @@ var ExitRelay = class {
 // src/index.ts
 var BUILD = {
   version: true ? "0.1.0" : "dev",
-  commit: true ? "047d549" : "unknown",
-  at: true ? "2026-12-05T18:09:01Z" : "unknown"
+  commit: true ? "e6cf33e" : "unknown",
+  at: true ? "2026-12-09T19:34:10Z" : "unknown"
 };
 function main() {
   const config = loadConfig();

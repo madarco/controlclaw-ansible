@@ -108,6 +108,16 @@ The person types the secret on the page, never in a message to you.
 
 The person types the secret on the page, never in a message to you.
 
+### Sign in to ChatGPT again, or replace a model key that stopped working
+
+`/dashboard/agents/{agentId}#model`
+
+1. On the agent's **Model** tab, press **Check** to see whether the sign-in or key works now.
+2. If it was refused, press **Sign in again** (ChatGPT) or **Replace key**, and follow the dialog.
+3. Type the confirmation code your firewall sends, if it asks.
+
+The person types the secret on the page, never in a message to you.
+
 ### Change the model an agent uses
 
 `/dashboard/agents/{agentId}#model`
