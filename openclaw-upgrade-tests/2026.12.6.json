@@ -1,0 +1,64 @@
+[
+  {
+    "path": "2026.11.3@v1.48.1+big+drive",
+    "pass": true,
+    "why": "",
+    "before": "2026.11.3",
+    "after": "2026.12.6",
+    "update": "done",
+    "readyz": "200",
+    "starts": 5,
+    "databases_before": [
+      {
+        "path": "agents/main/agent/openclaw-agent.sqlite",
+        "version": 27,
+        "sessions": 300
+      }
+    ],
+    "databases_after": [
+      {
+        "path": "agents/main/agent/openclaw-agent.sqlite",
+        "version": 45,
+        "sessions": 300
+      }
+    ],
+    "turn_before": "ok; ok",
+    "turn_after": "ok",
+    "migration_seconds": 98,
+    "drive_after": "/home/controlclaw/drive/Slow fuse.rclone",
+    "drive_in_agents_md": true,
+    "candidate_commit": "416cefa817c503a1cc783d93c98e69024ffd7313",
+    "tree": "33ccd9690f4f02eb42cf372398565e89f5f7fbe624319dbffe4c27cc3c514ecb"
+  },
+  {
+    "path": "2026.11.5@v1.59.0+big+drive",
+    "pass": true,
+    "why": "",
+    "before": "2026.11.5",
+    "after": "2026.12.6",
+    "update": "done",
+    "readyz": "200",
+    "starts": 4,
+    "databases_before": [
+      {
+        "path": "agents/main/agent/openclaw-agent.sqlite",
+        "version": 38,
+        "sessions": 300
+      }
+    ],
+    "databases_after": [
+      {
+        "path": "agents/main/agent/openclaw-agent.sqlite",
+        "version": 45,
+        "sessions": 300
+      }
+    ],
+    "turn_before": "ok; ok",
+    "turn_after": "ok",
+    "migration_seconds": 116,
+    "drive_after": "/home/controlclaw/drive/Slow fuse.rclone",
+    "drive_in_agents_md": true,
+    "candidate_commit": "416cefa817c503a1cc783d93c98e69024ffd7313",
+    "tree": "33ccd9690f4f02eb42cf372398565e89f5f7fbe624319dbffe4c27cc3c514ecb"
+  }
+]
